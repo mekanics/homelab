@@ -1,0 +1,135 @@
+# One-shot migration: give Longhorn's CRD conversion webhook config an owner
+# other than Argo CD, so Argo's server-side diff stops failing.
+#
+# Not rendered by Helm or ArgoCD — only `templates/` is. Apply by hand:
+#
+#   kubectl apply --server-side --force-conflicts \
+#     --field-manager=longhorn-conversion-owner -f <this file>
+#
+# Symptom: the longhorn-system Application shows sync status Unknown with
+#
+#   ComparisonError: ... serverSideDiff error: error running server side
+#   apply in dryrun mode for resource CustomResourceDefinition/
+#   backuptargets.longhorn.io: ... spec.conversion.strategy: Required value,
+#   spec.conversion.webhookClientConfig: Forbidden
+#
+# and never syncs, so chart bumps merge but never deploy. Seen from
+# 2026-11-19 (Argo CD chart 10.18.2 / v3.6.2) until 2026-12-18.
+#
+# Cause: the chart's CRDs declare no `spec.conversion`; longhorn-manager adds
+# the Webhook conversion at runtime. The system ApplicationSet ignores
+# `/spec/conversion` with RespectIgnoreDifferences=true, so an Argo sync
+# applies the *live* conversion block and `argocd-controller` becomes the
+# sole server-side-apply owner of `strategy`, `webhook.clientConfig.service`
+# and `conversionReviewVersions` (longhorn-manager only owns `caBundle`).
+# The server-side diff dry-runs the chart's CRD without those fields, so SSA
+# removes everything only Argo owns and leaves a bare caBundle, which the API
+# server rejects.
+#
+# Fix: co-own those fields with a second Apply manager. Argo's dry-run then
+# only drops its own claim and the values stay. Later Argo syncs re-add
+# argocd-controller as a co-owner of the same values, which is harmless.
+# `caBundle` is left out: longhorn-manager owns and rotates it.
+#
+# Check it worked (must print strategy=Webhook, not an error):
+#
+#   helm template longhorn-system longhorn --repo https://charts.longhorn.io \
+#     --version <chart version> -n longhorn-system --show-only templates/crds.yaml \
+#     | yq 'select(.metadata.name=="backuptargets.longhorn.io")' \
+#     | kubectl apply --server-side --dry-run=server \
+#         --field-manager=argocd-controller -f - -o jsonpath='{.spec.conversion.strategy}'
+#
+# Re-run it if a Longhorn upgrade adds a CRD with a conversion webhook:
+#
+#   kubectl get crd -o json \
+#     | jq -r '.items[] | select(.spec.conversion.strategy=="Webhook") | .metadata.name'
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: backingimages.longhorn.io
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      clientConfig:
+        service:
+          name: longhorn-conversion-webhook
+          namespace: longhorn-system
+          path: /v1/webhook/conversion
+          port: 9501
+      conversionReviewVersions:
+        - v1beta2
+        - v1beta1
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: backuptargets.longhorn.io
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      clientConfig:
+        service:
+          name: longhorn-conversion-webhook
+          namespace: longhorn-system
+          path: /v1/webhook/conversion
+          port: 9501
+      conversionReviewVersions:
+        - v1beta2
+        - v1beta1
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: engineimages.longhorn.io
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      clientConfig:
+        service:
+          name: longhorn-conversion-webhook
+          namespace: longhorn-system
+          path: /v1/webhook/conversion
+          port: 9501
+      conversionReviewVersions:
+        - v1beta2
+        - v1beta1
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: nodes.longhorn.io
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      clientConfig:
+        service:
+          name: longhorn-conversion-webhook
+          namespace: longhorn-system
+          path: /v1/webhook/conversion
+          port: 9501
+      conversionReviewVersions:
+        - v1beta2
+        - v1beta1
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: volumes.longhorn.io
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      clientConfig:
+        service:
+          name: longhorn-conversion-webhook
+          namespace: longhorn-system
+          path: /v1/webhook/conversion
+          port: 9501
+      conversionReviewVersions:
+        - v1beta2
+        - v1beta1
