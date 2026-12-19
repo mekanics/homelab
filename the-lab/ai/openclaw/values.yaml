@@ -2,7 +2,7 @@ openclaw:
   image:
     repository: ghcr.io/mekanics/openclaw-image
     # renovate: datasource=docker depName=ghcr.io/mekanics/openclaw-image
-    tag: '2026.11.5-slim@sha256:8e335fa9b30d4e755e8873dec4a8026f6a8f554972d14799af3b4c1b4e8cc904'
+    tag: '2026.12.16-slim@sha256:040dff25205df8b80db436d5a3ddfad2135fd3f0914ca7bf78f745baca955078'
 
   # Park the gateway (sleep infinity) so `openclaw doctor --fix` and
   # `openclaw backup create` can take the state ownership lock. Home PVC is
