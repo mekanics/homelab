@@ -1,7 +1,0 @@
-apiVersion: v2
-name: vscode
-version: 0.0.0
-dependencies:
-  - name: code-server
-    version: 3.52.0
-    repository: https://mekanics.github.io/charts/
