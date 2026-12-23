@@ -18,25 +18,3 @@ spec:
   nfs:
     server: mercury.local
     path: '/volume1/documents'
-
----
-apiVersion: v1
-kind: PersistentVolume
-metadata:
-  name: nfs-paperless-consume
-spec:
-  capacity:
-    storage: 1Gi
-  accessModes:
-    - ReadWriteMany
-  storageClassName: nfs
-  mountOptions:
-    - async
-    - hard
-    - intr
-    - noatime
-    - tcp
-    - rw
-  nfs:
-    server: mercury.local
-    path: '/volume1/_inbox'
