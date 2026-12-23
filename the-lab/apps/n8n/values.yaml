@@ -809,25 +809,16 @@ valkey:
   auth:
     enabled: false
 
-  # Persistent storage configuration
-  dataStorage:
-    # Enable persistent volume claim creation
+  # Persistent storage configuration (chart 1.x; replaced 0.x `dataStorage`).
+  # The PVC keeps its name (n8n-valkey), so the existing data is reused.
+  persistence:
     enabled: true
-    # Use existing PVC by name (skip dynamic provisioning if set)
-    persistentVolumeClaimName: ''
-    # Subpath inside PVC to mount
-    subPath: ''
-    # Name of the volume (referenced in deployment)
-    volumeName: 'valkey-data'
-    # Request size (e.g. 5Gi) for dynamically provisioned volume
-    requestedSize: '2Gi'
-    # Name of the storage class to use
-    className: 'longhorn'
-    # Access modes for the PVC (e.g., ReadWriteOnce, ReadWriteMany)
+    size: '2Gi'
+    storageClass: 'longhorn'
     accessModes:
       - ReadWriteOnce
     # If true, keep the PVC on Helm uninstall
-    keepPvc: false
+    keepOnUninstall: false
 
   resources:
     requests:
