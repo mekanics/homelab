@@ -29,3 +29,6 @@ k3s_etcd_snapshot_nfs:
   server: '{{ nas.hostname }}'
   path: /volume1/homelab/k3s-etcd-snapshots
   mount_point: /mnt/mercury-k3s-snapshots
+  # nofail: a NAS that is down at boot must not fail the node's remote mounts.
+  opts: nfsvers=4,hard,noatime,nofail
+  sync_script: /usr/local/sbin/sync-etcd-snapshots

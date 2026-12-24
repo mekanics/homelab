@@ -13,13 +13,35 @@
     state: directory
   when: '"servers" in group_names'
 
+- name: Record NFS etcd snapshot target in fstab
+  become: true
+  ansible.posix.mount:
+    src: '{{ k3s_etcd_snapshot_nfs.server }}:{{ k3s_etcd_snapshot_nfs.path }}'
+    path: '{{ k3s_etcd_snapshot_nfs.mount_point }}'
+    fstype: nfs
+    opts: '{{ k3s_etcd_snapshot_nfs.opts }}'
+    state: present
+  register: etcd_snapshot_fstab
+  when: '"servers" in group_names'
+
+# `state: mounted` applies changed options with a remount, and NFS rejects a
+# remount that changes them.
+- name: Unmount NFS etcd snapshot target so changed options apply
+  become: true
+  ansible.posix.mount:
+    path: '{{ k3s_etcd_snapshot_nfs.mount_point }}'
+    state: unmounted
+  when:
+    - '"servers" in group_names'
+    - etcd_snapshot_fstab is changed
+
 - name: Mount NFS etcd snapshot target
   become: true
   ansible.posix.mount:
     src: '{{ k3s_etcd_snapshot_nfs.server }}:{{ k3s_etcd_snapshot_nfs.path }}'
     path: '{{ k3s_etcd_snapshot_nfs.mount_point }}'
     fstype: nfs
-    opts: nfsvers=4,proto=tcp,hard,rsize=65536,wsize=65536,timeo=600,retrans=2
+    opts: '{{ k3s_etcd_snapshot_nfs.opts }}'
     state: mounted
   when: '"servers" in group_names'
 
@@ -30,6 +52,19 @@
     state: directory
   when: '"servers" in group_names'
 
+- name: Install etcd snapshot sync script
+  become: true
+  ansible.builtin.copy:
+    src: sync-etcd-snapshots.sh
+    dest: '{{ k3s_etcd_snapshot_nfs.sync_script }}'
+    owner: root
+    group: root
+    mode: '0755'
+  when: '"servers" in group_names'
+
+# The mount is hard, so a sync blocks for as long as the NAS is away. flock
+# keeps cron from stacking a new one every six hours; timeout -k ends the
+# blocked one (only SIGKILL interrupts hard NFS I/O).
 - name: Schedule cron job to sync etcd snapshots to NFS
   become: true
   ansible.builtin.cron:
@@ -37,9 +72,12 @@
     minute: '30'
     hour: '*/6'
     job: >-
-      rsync -rlpt --delete
-      {{ k3s_server_location }}/server/db/snapshots/
-      {{ k3s_etcd_snapshot_nfs.mount_point }}/{{ inventory_hostname }}/
+      flock -n /run/lock/sync-etcd-snapshots.lock
+      timeout -k 60 3600
+      {{ k3s_etcd_snapshot_nfs.sync_script }}
+      {{ k3s_server_location }}/server/db/snapshots
+      {{ k3s_etcd_snapshot_nfs.mount_point }}
+      {{ k3s_etcd_snapshot_nfs.mount_point }}/{{ inventory_hostname }}
       >> /var/log/etcd-snapshot-sync.log 2>&1
     user: root
     state: present
