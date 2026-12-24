@@ -266,6 +266,22 @@ victoria-metrics-k8s-stack:
     enabled: false
   kubeApiServer:
     enabled: true
+    vmScrape:
+      spec:
+        # Lists replace on merge, so the chart's default endpoint is
+        # repeated here to add the drop rule. These series are half of the
+        # apiserver job, and no rule or dashboard reads them.
+        endpoints:
+          - bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+            port: https
+            scheme: https
+            tlsConfig:
+              caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+              serverName: kubernetes
+            metricRelabelConfigs:
+              - action: drop
+                source_labels: [__name__]
+                regex: (etcd_.+|apiserver_(request_body_size|response_sizes|watch_cache|watch_list|watch_events|admission|flowcontrol|storage|cache_list|resource)_.+)
   coreDns:
     enabled: true
 
