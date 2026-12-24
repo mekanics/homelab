@@ -1,10 +1,14 @@
 apiVersion: longhorn.io/v1beta2
 kind: RecurringJob
 metadata:
-  name: filesystem-trim-monthly
+  name: filesystem-trim-daily
   namespace: longhorn-system
 spec:
-  cron: '0 2 1 * *'
+  # Daily, not monthly: download churn on media-srv-downloads refills a
+  # trimmed volume to its full 200Gi within a week, pinning ~130G of dead
+  # blocks on the node disk. 02:00 avoids the snapshot, backup and
+  # snapshot-cleanup jobs.
+  cron: '0 2 * * *'
   task: 'filesystem-trim'
   groups:
     - default
