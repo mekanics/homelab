@@ -17,13 +17,26 @@ spec:
           containers:
             - name: pg-dump
               image: {{ .Values.backup.image }}
-              command: ['/bin/sh', '-c']
+              # bash for pipefail: under sh a pg_dumpall that dies mid-dump still
+              # leaves a valid gzip, because only gzip's exit status is checked.
+              command: ['/bin/bash', '-c']
               args:
                 - |
-                  set -e
+                  set -eo pipefail
                   TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-                  WORK_FILE="/work/pg_dumpall-${TIMESTAMP}.sql.gz"
-                  BACKUP_FILE="/backup/pg_dumpall-${TIMESTAMP}.sql.gz"
+                  WORK_DIR="${WORK_DIR:-/work}"
+                  BACKUP_DIR="${BACKUP_DIR:-/backup}"
+                  WORK_FILE="${WORK_DIR}/pg_dumpall-${TIMESTAMP}.sql.gz"
+                  BACKUP_FILE="${BACKUP_DIR}/pg_dumpall-${TIMESTAMP}.sql.gz"
+                  # The backup volume is a soft NFS mount, so a copy can stop half
+                  # way. Only a complete dump may carry a pg_dumpall-*.sql.gz name:
+                  # anything with that name is a restore candidate and takes a
+                  # retention slot.
+                  PARTIAL_FILE="${BACKUP_FILE}.partial"
+
+                  # A run killed before its trap fires leaves its .partial behind.
+                  rm -f "${BACKUP_DIR}"/pg_dumpall-*.sql.gz.partial
+                  trap 'rm -f "${WORK_FILE}" "${PARTIAL_FILE}"' EXIT
 
                   echo "Starting pg_dumpall at ${TIMESTAMP}..."
                   pg_dumpall \
@@ -38,19 +51,20 @@ spec:
                   echo "Integrity check passed."
 
                   echo "Copying to NFS backup store..."
-                  cp "${WORK_FILE}" "${BACKUP_FILE}"
-                  rm -f "${WORK_FILE}"
+                  cp "${WORK_FILE}" "${PARTIAL_FILE}"
+                  cmp "${WORK_FILE}" "${PARTIAL_FILE}"
+                  mv "${PARTIAL_FILE}" "${BACKUP_FILE}"
 
                   # Remove any uncompressed .sql files left over from before the gzip migration.
-                  ls /backup/pg_dumpall-*.sql 2>/dev/null | xargs -r rm -f
+                  rm -f "${BACKUP_DIR}"/pg_dumpall-*.sql
 
                   # Prune old dumps, keeping only the N most recent
-                  ls -t /backup/pg_dumpall-*.sql.gz \
+                  ls -t "${BACKUP_DIR}"/pg_dumpall-*.sql.gz \
                     | tail -n +{{ add1 .Values.backup.retainCount }} \
                     | xargs -r rm -f
 
                   echo "Backup complete. Retained files:"
-                  ls -lh /backup/pg_dumpall-*.sql.gz
+                  ls -lh "${BACKUP_DIR}"/pg_dumpall-*.sql.gz
               env:
                 - name: PGPASSWORD
                   valueFrom:

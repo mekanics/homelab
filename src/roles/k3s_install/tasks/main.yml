@@ -6,6 +6,13 @@
     - install
     - k3s
 
+- name: Pin the NAS address on every node
+  import_tasks: nas_host.yml
+  tags:
+    - install
+    - k3s
+    - nas
+
 - name: Configure etcd snapshots and off-node shipping
   import_tasks: etcd_snapshots.yml
   tags:

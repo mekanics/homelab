@@ -8,6 +8,10 @@ spec:
   accessModes:
     - ReadWriteOnce
   storageClassName: nfs
+  mountOptions:
+    - nfsvers=4
+    - hard
+    - noatime
   nfs:
     server: mercury.local
     path: '/volume1/homelab/grafana'

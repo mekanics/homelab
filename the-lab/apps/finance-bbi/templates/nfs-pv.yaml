@@ -9,12 +9,9 @@ spec:
     - ReadWriteMany
   storageClassName: nfs
   mountOptions:
-    # - rw
-    # - nolock
-    # - tcp
-    # - async
-    # - noatime
-    # - intr
+    - nfsvers=4
+    - hard
+    - noatime
   nfs:
     server: mercury.local
     path: '/volume1/homelab/finance.bbi'

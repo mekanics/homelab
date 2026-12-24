@@ -21,7 +21,11 @@ k3s_server_config:
   etcd-snapshot-schedule-cron: '0 */6 * * *'
   etcd-snapshot-retention: 10
 
+nas:
+  hostname: mercury.local
+  address: 192.168.10.12
+
 k3s_etcd_snapshot_nfs:
-  server: mercury.local
+  server: '{{ nas.hostname }}'
   path: /volume1/homelab/k3s-etcd-snapshots
   mount_point: /mnt/mercury-k3s-snapshots

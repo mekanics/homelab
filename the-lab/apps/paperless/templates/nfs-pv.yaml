@@ -9,12 +9,9 @@ spec:
     - ReadWriteOnce
   storageClassName: nfs
   mountOptions:
-    - async
+    - nfsvers=4
     - hard
-    - intr
     - noatime
-    - tcp
-    - rw
   nfs:
     server: mercury.local
     path: '/volume1/documents'
