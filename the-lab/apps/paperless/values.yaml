@@ -101,15 +101,3 @@ paperless:
     runAsNonRoot: true
     runAsGroup: 1000
     runAsUser: 1000
-
-  redis:
-    enabled: true
-    image:
-      repository: bitnamilegacy/redis
-    auth:
-      enabled: false
-    master:
-      persistence:
-        enabled: false
-    replica:
-      replicaCount: 0
