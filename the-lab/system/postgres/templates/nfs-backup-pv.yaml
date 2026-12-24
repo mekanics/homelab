@@ -12,15 +12,14 @@ spec:
     - ReadWriteOnce
   persistentVolumeReclaimPolicy: Retain
   storageClassName: nfs
+  # soft: a NAS outage fails the backup Job instead of hanging it. The script
+  # only renames a dump into place once the copy is complete.
   mountOptions:
     - nfsvers=4
-    - proto=tcp
     - soft
-    - intr
-    - rsize=65536
-    - wsize=65536
     - timeo=100
     - retrans=2
+    - noatime
   nfs:
     server: {{ .Values.backup.nfs.server }}
     path: {{ .Values.backup.nfs.path }}

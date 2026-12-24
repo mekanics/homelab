@@ -1,0 +1,11 @@
+---
+# kubelet and fstab resolve NFS servers on the node, and `.local` would
+# otherwise go through mDNS at every mount. A PersistentVolume's nfs.server is
+# immutable, so the volumes keep the name and the nodes pin what it resolves to.
+- name: Pin the NAS hostname in /etc/hosts
+  become: true
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ nas.hostname | regex_escape }}$'
+    line: '{{ nas.address }} {{ nas.hostname }}'
+    state: present

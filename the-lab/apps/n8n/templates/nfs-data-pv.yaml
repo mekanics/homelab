@@ -14,13 +14,8 @@ spec:
   storageClassName: nfs
   mountOptions:
     - nfsvers=4
-    - proto=tcp
     - hard
-    - intr
-    - rsize=65536
-    - wsize=65536
-    - timeo=600
-    - retrans=2
+    - noatime
   nfs:
     server: mercury.local
     path: '/volume1/homelab/n8n-data'
