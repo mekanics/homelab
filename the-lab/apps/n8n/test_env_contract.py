@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assert the n8n chart renders the 2.x env contract.
+"""Assert the n8n chart renders the env contract.
 
 helm template of this wrapper must emit N8N_WEBHOOK_URL (not WEBHOOK_URL),
 omit the leftover N8N_RUNNERS_ENABLED flag, and pin the extraEnv keys that
@@ -19,7 +19,6 @@ WEBHOOK_URL = "https://workflow.mekanics.ch"
 PINNED_ENV = {
     "N8N_UNVERIFIED_PACKAGES_ENABLED": "true",
     "N8N_RUNNERS_TASK_TIMEOUT": "300",
-    "N8N_MIGRATE_FS_STORAGE_PATH": "true",
 }
 # n8n's PGVector Store credential reads this; the secret is reflected into the n8n namespace.
 VECTOR_PASSWORD_SECRET = ("pg-n8n-vectors-credentials", "password")

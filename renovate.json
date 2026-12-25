@@ -14,6 +14,15 @@
 	"schedule": ["before 4pm every weekday"],
 	"packageRules": [
 		{
+			"description": "n8n ships betas under the same tag scheme; GitHub releases flag them as prereleases, Docker tags do not",
+			"matchDatasources": ["docker"],
+			"matchPackageNames": ["n8nio/n8n"],
+			"overrideDatasource": "github-releases",
+			"overridePackageName": "n8n-io/n8n",
+			"extractVersion": "^n8n@(?<version>.+)$",
+			"versioning": "semver"
+		},
+		{
 			"description": "Longhorn forbids skipping a minor; one PR per minor stream",
 			"matchPackageNames": ["longhorn"],
 			"separateMultipleMinor": true
