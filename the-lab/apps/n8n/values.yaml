@@ -17,8 +17,7 @@ n8n:
   image:
     repository: n8nio/n8n
     pullPolicy: IfNotPresent
-    # renovate: datasource=docker depName=n8nio/n8n
-    tag: '2.50.15'
+    tag: '3.7.6'
   # imagePullSecrets: []
 
   # # The Name to use for the chart. Will be the prefix of all resources aka. The Chart.Name (default is 'n8n')
@@ -151,15 +150,12 @@ n8n:
       # Cap Node.js heap to 768MB — uses the 1Gi pod limit while leaving room for the JS task-runner
       NODE_OPTIONS:
         value: '--max-old-space-size=768'
-      # Community nodes (imap, eml, yalc harvest) need this after the default flips to false
+      # n8n 3 defaults this to false; the community nodes (imap, eml, yalc harvest) need it true
       N8N_UNVERIFIED_PACKAGES_ENABLED:
         value: 'true'
-      # Keep today's 5-minute Code-node cap when the default becomes 60s
+      # n8n 3 defaults this to 60s; this keeps the 5-minute Code-node cap
       N8N_RUNNERS_TASK_TIMEOUT:
         value: '300'
-      # Rename ~/.n8n/binaryData → storage (parent NFS mount, storage does not exist yet)
-      N8N_MIGRATE_FS_STORAGE_PATH:
-        value: 'true'
 
     #    N8N_DB_POSTGRESDB_NAME:
     #      valueFrom:
