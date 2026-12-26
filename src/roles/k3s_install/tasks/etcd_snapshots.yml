@@ -62,23 +62,47 @@
     mode: '0755'
   when: '"servers" in group_names'
 
-# The mount is hard, so a sync blocks for as long as the NAS is away. flock
-# keeps cron from stacking a new one every six hours; timeout -k ends the
-# blocked one (only SIGKILL interrupts hard NFS I/O).
+# The chart creates this directory on every node as well. Creating it here
+# keeps the first sync from depending on Argo CD having deployed that.
+- name: Create node-exporter textfile directory for the sync metric
+  become: true
+  ansible.builtin.file:
+    path: '{{ node_exporter_textfile_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: '"servers" in group_names'
+
 - name: Schedule cron job to sync etcd snapshots to NFS
   become: true
   ansible.builtin.cron:
     name: sync-etcd-snapshots-to-nfs
     minute: '30'
     hour: '*/6'
-    job: >-
-      flock -n /run/lock/sync-etcd-snapshots.lock
-      timeout -k 60 3600
-      {{ k3s_etcd_snapshot_nfs.sync_script }}
-      {{ k3s_server_location }}/server/db/snapshots
-      {{ k3s_etcd_snapshot_nfs.mount_point }}
-      {{ k3s_etcd_snapshot_nfs.mount_point }}/{{ inventory_hostname }}
-      >> /var/log/etcd-snapshot-sync.log 2>&1
+    job: '{{ k3s_etcd_snapshot_sync_command }} >> /var/log/etcd-snapshot-sync.log 2>&1'
     user: root
     state: present
   when: '"servers" in group_names'
+
+- name: Look for etcd snapshots to sync
+  become: true
+  ansible.builtin.find:
+    paths: '{{ k3s_server_location }}/server/db/snapshots'
+    file_type: file
+  register: etcd_snapshots_on_node
+  when: '"servers" in group_names'
+
+# EtcdSnapshotSyncStale fires for a server that has no metric, so an existing
+# server gets its first one here instead of at the next cron run. A new or
+# reinstalled server has no snapshot yet, and the sync deletes from the NAS
+# whatever the node no longer has: it must not run there, or a rebuilt node
+# would empty the copy it is about to be restored from.
+- name: Sync etcd snapshots once so the sync metric exists
+  become: true
+  ansible.builtin.command:
+    cmd: '{{ k3s_etcd_snapshot_sync_command }}'
+    creates: '{{ node_exporter_textfile_dir }}/etcd_snapshot_sync.prom'
+  when:
+    - '"servers" in group_names'
+    - etcd_snapshots_on_node.matched > 0
