@@ -8,6 +8,7 @@ detaches storage mid-rebuild; a wrong failure blocks every upgrade.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shlex
@@ -102,6 +103,17 @@ def budget(name: str, selector: dict, *, namespace: str = "postgres", allowed: i
 
 def volume(name: str, state: str, robustness: str) -> dict:
     return {"metadata": {"name": name}, "status": {"state": state, "robustness": robustness}}
+
+
+def without(item: dict, path: str) -> dict:
+    """A copy of the item that lacks the field at the dotted path."""
+    item = copy.deepcopy(item)
+    *parents, last = path.split(".")
+    parent = item
+    for key in parents:
+        parent = parent[key]
+    del parent[last]
+    return item
 
 
 PRIMARY_LABELS = {"cnpg.io/cluster": "postgres-cluster", "cnpg.io/instanceRole": "primary"}
@@ -351,8 +363,16 @@ def check_upgraded_node_is_settled() -> list[str]:
                 GET_NODES: items(node(NODE, version=NEW_VERSION, cordoned=True)),
                 get_pods(NODE): items(
                     pod("svclb-traefik-x", owner="DaemonSet"),
-                    pod("evicted-daemon", owner="DaemonSet", ready=False, phase="Failed"),
+                    # The kubelet leaves no conditions on a pod it refused to run.
+                    without(
+                        pod("evicted-daemon", owner="DaemonSet", phase="Failed"),
+                        "status.conditions",
+                    ),
                     pod("web-0", ready=False),
+                    without(
+                        without(pod("bare", ready=False), "metadata.ownerReferences"),
+                        "metadata.labels",
+                    ),
                 ),
             }
         )
@@ -376,6 +396,52 @@ def check_missing_data_never_passes() -> list[str]:
     return errors
 
 
+def check_malformed_items_never_pass() -> list[str]:
+    def expression_budget(**expression: object) -> dict:
+        return budget("b", {"matchExpressions": [{"key": "app", **expression}]})
+
+    degraded = volume("pvc-rebuilding", "attached", "degraded")
+    daemon = pod("svclb-traefik-x", owner="DaemonSet", ready=False)
+    ownerless = copy.deepcopy(daemon)
+    del ownerless["metadata"]["ownerReferences"][0]["kind"]
+    upgraded = node(NODE, version=NEW_VERSION)
+    pods = get_pods(NODE)
+    cases = (
+        (volumes, GET_VOLUMES, without(degraded, "status.state"), "status.state"),
+        (preflight, GET_VOLUMES, without(degraded, "status.state"), "status.state"),
+        (volumes, GET_VOLUMES, without(degraded, "status.robustness"), "status.robustness"),
+        (volumes, GET_VOLUMES, {}, "metadata.name"),
+        (volumes, GET_VOLUMES, None, "metadata.name"),
+        (settled, pods, without(daemon, "spec.nodeName"), "spec.nodeName"),
+        (preflight, pods, without(daemon, "spec.nodeName"), "spec.nodeName"),
+        (settled, pods, without(daemon, "metadata.name"), "metadata.name"),
+        (settled, pods, without(daemon, "status.phase"), "status.phase"),
+        (settled, pods, without(daemon, "status.conditions"), "status.conditions"),
+        (settled, pods, ownerless, "kind"),
+        (preflight, GET_NODES, without(node(NODE), "metadata.name"), "metadata.name"),
+        (settled, GET_NODES, without(upgraded, "metadata.name"), "metadata.name"),
+        (settled, GET_NODES, without(upgraded, "status.conditions"), "status.conditions"),
+        (settled, GET_NODES, without(upgraded, "status.nodeInfo"), "status.nodeInfo"),
+        (preflight, GET_BUDGETS, without(PRIMARY_BUDGET, "metadata.namespace"), "namespace"),
+        (preflight, GET_BUDGETS, without(PRIMARY_BUDGET, "spec.selector"), "spec.selector"),
+        (preflight, GET_BUDGETS, expression_budget(values=["web"]), "operator"),
+        (preflight, GET_BUDGETS, expression_budget(operator="In"), "values"),
+        (preflight, GET_BUDGETS, expression_budget(operator="Near", values=["web"]), "Near"),
+    )
+    errors = []
+    for run, command, item, field in cases:
+        # A sound pod, so that a budget's selector has something to match.
+        overrides = {pods: items(pod("web-0", labels={"app": "web"})), command: items(item)}
+        if run is settled and command != GET_NODES:
+            overrides[GET_NODES] = items(upgraded)
+        result = run(**overrides)
+        found = expect_no_answer(result, command)
+        if field not in result.stderr:
+            found.append(f"{command}: {field} not named in stderr: {result.stderr.strip()}")
+        errors.extend(f"{run.__name__} without {field}: {error}" for error in found)
+    return errors
+
+
 def main() -> int:
     checks = {
         "T1 an exhausted budget on the node blocks": check_exhausted_budget_blocks(),
@@ -395,6 +461,7 @@ def main() -> int:
         "T9 an unready DaemonSet pod is not settled": check_unready_daemonset_pod_is_not_settled(),
         "T9 an upgraded node is settled": check_upgraded_node_is_settled(),
         "T10 missing data never passes": check_missing_data_never_passes(),
+        "T10 a malformed item never passes": check_malformed_items_never_pass(),
     }
     failed = False
     for name, errors in checks.items():
