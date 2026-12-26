@@ -1,0 +1,94 @@
+# One-shot migration: hand the update-captures volume root to uid 1024 and
+# make it private (0700).
+#
+# Not rendered by Helm or ArgoCD — only `templates/` is. Apply by hand.
+#
+# Doctor writes its pre-repair recovery copy to <stateDir>.update-captures,
+# mounted from the openclaw-update-captures claim. A fresh volume's root is
+# owned by root; kubelet only adds group 1000 and rwx for fsGroup. Doctor
+# then reports
+#   "Pre-repair recovery copy was unavailable: Private SQLite staging root
+#    must be owned by the current user and not writable by other users"
+#
+# The owner is what must change: doctor refuses a root owned by someone
+# else, and the gateway cannot chown a mount root it does not own. Run this
+# Job again if the claim is ever recreated. Delete the finished Job first:
+# `kubectl apply` on a completed Job with the same spec starts nothing.
+#
+# The 0700 does not last. The pod still sets fsGroup 1000 (chart default,
+# with OnRootMismatch from values.yaml), so kubelet walks the volume at the
+# next mount and the root comes back as 2770. OpenClaw narrows it to 0700
+# again at start, which it can only do as the owner. Seen on 2026-12-26
+# with 2026.12.20: 2770 right after mount, 700 once init-doctor had run.
+#
+# This alone does not make the recovery copy work. As of 2026.12.20 doctor
+# also refuses /home/node, which the image leaves owned by uid 1000:
+#   "SQLite staging ancestor must not allow another user to replace its
+#    child: /home/node"
+#
+# The Job pod sets no fsGroup, so mounting the volume here does not trigger
+# a kubelet permission walk.
+#
+# Preconditions:
+#   1. The openclaw-update-captures claim exists and is bound (values
+#      synced). It is on pi-homelab-master-2.local with openclaw-data.
+#   2. Restart the pod afterwards so init-doctor runs against the new owner.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openclaw-chown-update-captures
+  namespace: openclaw
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      name: openclaw-chown-update-captures
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/hostname: pi-homelab-master-2.local
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chown
+          # renovate datasource=docker depName=busybox
+          image: busybox:1.38
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+                - FOWNER
+          command:
+            - sh
+            - -ec
+            - |
+              echo "--- /captures before ---"
+              stat -c '%a %u:%g %n' /captures
+              # Once the root is 1024's and has no "other" bits, uid 0 cannot
+              # list it without DAC_READ_SEARCH. A rerun must not die here.
+              ls -lan /captures || echo "listing skipped: uid 0 cannot read this root"
+
+              # Root of the mount only; contents are doctor's to manage.
+              chown 1024 /captures
+              chmod 0700 /captures
+
+              echo "--- /captures after ---"
+              stat -c '%a %u:%g %n' /captures
+              [ "$(stat -c %u /captures)" = "1024" ]
+              [ "$(stat -c %a /captures)" = "700" ]
+              echo OK
+          volumeMounts:
+            - name: captures
+              mountPath: /captures
+      volumes:
+        - name: captures
+          persistentVolumeClaim:
+            claimName: openclaw-update-captures
