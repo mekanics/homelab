@@ -335,6 +335,18 @@ Run Ansible Lint against the playbooks.
 
 Initializes the remote hosts that comprise the cluster.
 
+### `make cluster-upgrade LIMIT=<host>`
+
+Upgrade k3s on one node. It takes an etcd snapshot before the first node, checks that the node can be drained, drains it, installs the version set as `k3s_version` in `src/inventory.yml`, waits until the node reports that version, uncordons it, and waits until every Longhorn volume is healthy again. Without `LIMIT`, it upgrades all servers one after another.
+
+Do not use `make cluster-install` to upgrade. After a change to `k3s_version`, it replaces the k3s binary on every node at once without draining.
+
+See the [k3s upgrade runbook](docs/runbooks/k3s-upgrade.md) for the full procedure, order of nodes, expected downtime, and rollback.
+
+### `make cilium-upgrade`
+
+Apply the Cilium version set as `cilium_version` in `src/roles/k3s_cilium/defaults/main.yml`. It must be run from a checkout that has `src/kubeconfig.yaml`. See the [k3s upgrade runbook](docs/runbooks/k3s-upgrade.md) for the full procedure.
+
 ## High Availability Configuration
 
 ### Control Plane High Availability
