@@ -66,6 +66,11 @@ def main() -> int:
         if not (message or "").startswith("Cannot read the Helm version from"):
             failures.append(f"malformed version not refused: {message!r}")
 
+        os.environ["HELM"] = stub(directory / "prerelease", "v4.0.0-rc.1+gabc")
+        message = exit_message(["template", "x"])
+        if message is not None:
+            failures.append(f"Helm 4 pre-release refused: {message!r}")
+
         # Found on PATH, not through an absolute $HELM: only then could the
         # PATH in env= select another binary than the one that was checked.
         del os.environ["HELM"]
