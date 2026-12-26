@@ -92,7 +92,7 @@ def field(item: object, path: str, kind: type, *, optional: bool = False, within
         value = value.get(key)
     if value is None and optional:
         return kind()
-    if value is None or (value == "" and kind is str):
+    if value is None or (value == "" and kind is str and not optional):
         raise Malformed(f"{within}{path} is missing")
     # Not isinstance: a bool is an int to Python.
     if type(value) is not kind:
@@ -112,28 +112,44 @@ def describe(item: object) -> str:
         return "unnamed"
 
 
+# Each validator covers only what its gate reads: a new node or pod has an
+# incomplete status, and that must not stop a gate that does not look at it.
+
+
 def validate_conditions(item: dict) -> None:
-    for condition in field(item, "status.conditions", list):
+    for condition in field(item, "status.conditions", list, optional=True):
         field(condition, "type", str, within="status.conditions[].")
         field(condition, "status", str, within="status.conditions[].")
 
 
-def validate_node(node: dict) -> None:
+def validate_node_availability(node: dict) -> None:
     field(node, "metadata.name", str)
-    field(node, "status.nodeInfo.kubeletVersion", str)
     field(node, "spec.unschedulable", bool, optional=True)
     validate_conditions(node)
+
+
+def validate_node_version(node: dict, target: str) -> None:
+    if field(node, "metadata.name", str) == target:
+        field(node, "status.nodeInfo.kubeletVersion", str, optional=True)
+        validate_conditions(node)
 
 
 def validate_pod(pod: dict) -> None:
     for path in ("metadata.name", "metadata.namespace", "spec.nodeName", "status.phase"):
         field(pod, path, str)
+
+
+def validate_pod_labels(pod: dict) -> None:
+    validate_pod(pod)
     require_strings(
         field(pod, "metadata.labels", dict, optional=True).values(), "metadata.labels"
     )
+
+
+def validate_pod_readiness(pod: dict) -> None:
+    validate_pod(pod)
     for owner in field(pod, "metadata.ownerReferences", list, optional=True):
         field(owner, "kind", str, within="metadata.ownerReferences[].")
-    # Only these are checked for readiness. A finished pod may have no conditions.
     if is_daemon(pod) and not is_finished(pod):
         validate_conditions(pod)
 
@@ -169,13 +185,13 @@ def validate_volume(volume: dict) -> None:
         field(volume, "status.robustness", str)
 
 
-def get_nodes() -> dict:
-    return kubectl_list(validate_node, "get", "nodes")
+def get_nodes(validate: Callable[[dict], None]) -> dict:
+    return kubectl_list(validate, "get", "nodes")
 
 
-def get_pods(node: str) -> dict:
+def get_pods(validate: Callable[[dict], None], node: str) -> dict:
     return kubectl_list(
-        validate_pod, "get", "pods", "--all-namespaces", "--field-selector", f"spec.nodeName={node}"
+        validate, "get", "pods", "--all-namespaces", "--field-selector", f"spec.nodeName={node}"
     )
 
 
@@ -183,7 +199,7 @@ def is_ready(item: dict) -> bool:
     """Whether a node or a pod reports the Ready condition as True."""
     return any(
         condition["type"] == "Ready" and condition["status"] == "True"
-        for condition in field(item, "status.conditions", list)
+        for condition in field(item, "status.conditions", list, optional=True)
     )
 
 
@@ -200,8 +216,9 @@ def find_node(nodes: dict, name: str) -> dict | None:
     return next((node for node in nodes["items"] if node["metadata"]["name"] == name), None)
 
 
-def kubelet_version(node: dict) -> str:
-    return node["status"]["nodeInfo"]["kubeletVersion"]
+def kubelet_version(node: dict) -> str | None:
+    """The version the node reports; None, never "", if it reports none yet."""
+    return field(node, "status.nodeInfo.kubeletVersion", str, optional=True) or None
 
 
 def qualified_name(item: dict) -> str:
@@ -301,7 +318,7 @@ def unready_daemonset_pods(pods: dict, node: str) -> list[str]:
 
 
 def check_nodes(node: str) -> list[str]:
-    nodes = get_nodes()
+    nodes = get_nodes(validate_node_availability)
     problems = unready_nodes(nodes)
     # A mistyped name has no pods, so every other check would pass.
     if find_node(nodes, node) is None:
@@ -327,22 +344,23 @@ def check_volumes() -> list[str]:
 
 def check_budgets(node: str) -> list[str]:
     pdbs = kubectl_list(validate_budget, "get", "poddisruptionbudgets", "--all-namespaces")
-    return blocking_budgets(pdbs, get_pods(node), node)
+    return blocking_budgets(pdbs, get_pods(validate_pod_labels, node), node)
 
 
 def check_version(node: str, version: str) -> list[str]:
-    nodes = get_nodes()
+    nodes = get_nodes(lambda item: validate_node_version(item, node))
     if node_at_version(nodes, node, version):
         return []
     found = find_node(nodes, node)
     if found is None:
         return [f"{node} is not in the cluster"]
     state = "Ready" if is_ready(found) else "not Ready"
-    return [f"{node} is {state} on {kubelet_version(found)}, want Ready on {version}"]
+    current = kubelet_version(found) or "an unknown version"
+    return [f"{node} is {state} on {current}, want Ready on {version}"]
 
 
 def check_daemonsets(node: str) -> list[str]:
-    return unready_daemonset_pods(get_pods(node), node)
+    return unready_daemonset_pods(get_pods(validate_pod_readiness, node), node)
 
 
 def parse_args() -> argparse.Namespace:
