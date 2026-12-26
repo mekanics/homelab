@@ -53,6 +53,7 @@ openclaw:
     # Persist V8's module compile cache across restarts (stored on Longhorn PVC).
     # After the first cold start, Node skips re-parsing 4000+ JS files — meaningful
     # on ARM64 where JS compilation is CPU/memory intensive.
+    # doctor.command below empties it when the OpenClaw build changes.
     - name: NODE_COMPILE_CACHE
       value: /home/node/.node-compile-cache
     # State lives on longhorn-local (openclaw-data), not the NFS home.
@@ -64,6 +65,35 @@ openclaw:
     # symlink or an NFS subPath.
     - name: OPENCLAW_STATE_DIR
       value: /home/node/.openclaw-state
+  # init-doctor, plus a cleanup of the compile cache before it. Node never
+  # deletes from NODE_COMPILE_CACHE, and each image bump adds thousands of
+  # small files. By 2026-12-26 leftovers of three Node versions and four
+  # OpenClaw releases had used all 65536 inodes with half the space free.
+  # OpenClaw prunes only its own openclaw/ folder, and not on a full
+  # volume: it cannot create its lock.
+  #
+  # The volume holds a copy of the image's build-info.json. When it differs,
+  # everything but lost+found goes and the cache starts over. The
+  # copy is written last, so a cleanup that failed runs again. It never
+  # blocks the start: the cache is disposable, the gateway is not.
+  doctor:
+    command:
+      - sh
+      - -c
+      - |
+        build=/app/dist/build-info.json
+        marker="$NODE_COMPILE_CACHE/.build-info.json"
+        if [ ! -r "$build" ]; then
+          echo "compile-cache: $build is missing, cache left as it is" >&2
+        elif ! cmp -s "$build" "$marker"; then
+          if find "$NODE_COMPILE_CACHE" -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf {} + &&
+            cp "$build" "$marker"; then
+            echo "compile-cache: emptied for a new image build"
+          else
+            echo "compile-cache: cleanup failed, trying again on the next start" >&2
+          fi
+        fi
+        exec openclaw doctor --fix --non-interactive
   persistence:
     home:
       existingClaim: openclaw-home-nfs
