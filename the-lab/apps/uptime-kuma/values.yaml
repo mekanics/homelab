@@ -104,7 +104,12 @@ uptime-kuma:
       retain: true
 
       # -- Additional labels for the PVC
-      extraLabels: {}
+      # `source` makes Longhorn copy these labels onto the volume. Group
+      # `default` only trims and cleans snapshots; it does not back up.
+      extraLabels:
+        recurring-job.longhorn.io/source: enabled
+        recurring-job-group.longhorn.io/default: enabled
+        recurring-job.longhorn.io/backup-every-8h: enabled
 
   env:
     - name: TZ
