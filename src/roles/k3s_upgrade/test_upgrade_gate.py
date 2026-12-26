@@ -129,6 +129,15 @@ def replaced(item: dict, path: str, value: object) -> dict:
     return item
 
 
+def without_conditions(item: dict) -> list[dict]:
+    """The ways an object can report no conditions at all, as a new one does."""
+    return [
+        without(item, "status.conditions"),
+        replaced(item, "status.conditions", None),
+        replaced(item, "status.conditions", []),
+    ]
+
+
 PRIMARY_LABELS = {"cnpg.io/cluster": "postgres-cluster", "cnpg.io/instanceRole": "primary"}
 PRIMARY_BUDGET = budget("postgres-cluster-primary", {"matchLabels": PRIMARY_LABELS})
 
@@ -336,9 +345,24 @@ def check_cluster_without_longhorn_passes() -> list[str]:
 
 def check_other_node_out_blocks() -> list[str]:
     errors = []
-    for out in (node(OTHER_NODE, cordoned=True), node(OTHER_NODE, ready=False)):
+    for out in (
+        node(OTHER_NODE, cordoned=True),
+        node(OTHER_NODE, ready=False),
+        *without_conditions(node(OTHER_NODE)),
+    ):
         nodes = items(node(NODES[0]), node(NODE), out)
         errors.extend(expect_failure(preflight(**{GET_NODES: nodes}), "nodes", OTHER_NODE))
+    return errors
+
+
+def check_preflight_ignores_what_it_does_not_read() -> list[str]:
+    errors = []
+    pending = pod("svclb-traefik-x", owner="DaemonSet", phase="Pending")
+    for daemon in without_conditions(pending):
+        errors.extend(expect_pass(preflight(**{get_pods(NODE): items(daemon)})))
+    for new in (node(OTHER_NODE, version=""), without(node(OTHER_NODE), "status.nodeInfo")):
+        nodes = items(node(NODES[0]), node(NODE), new)
+        errors.extend(expect_pass(preflight(**{GET_NODES: nodes})))
     return errors
 
 
@@ -360,19 +384,43 @@ def check_unready_apiserver_blocks() -> list[str]:
 
 
 def check_old_or_unready_kubelet_is_not_settled() -> list[str]:
-    not_ready = items(node(NODE, version=NEW_VERSION, ready=False))
-    return [
-        *expect_failure(settled(), "version", OLD_VERSION, NEW_VERSION),
-        *expect_failure(settled(**{GET_NODES: not_ready}), "version", NODE),
-    ]
+    errors = expect_failure(settled(), "version", OLD_VERSION, NEW_VERSION)
+    upgraded = node(NODE, version=NEW_VERSION)
+    for target in (
+        node(NODE, version=NEW_VERSION, ready=False),
+        *without_conditions(upgraded),
+        node(NODE, version=""),
+        without(upgraded, "status.nodeInfo"),
+    ):
+        result = settled(**{GET_NODES: items(target)})
+        errors.extend(expect_failure(result, "version", NODE, NEW_VERSION))
+    # An unset variable in the caller must not match an unknown version.
+    unset = gate(
+        "settled", "--node", NODE, "--version", "", **{GET_NODES: items(node(NODE, version=""))}
+    )
+    errors.extend(expect_failure(unset, "version", NODE))
+    return errors
+
+
+def check_settled_ignores_other_nodes() -> list[str]:
+    errors = []
+    for new in without_conditions(node(OTHER_NODE, version="")):
+        nodes = items(node(NODE, version=NEW_VERSION), new)
+        errors.extend(expect_pass(settled(**{GET_NODES: nodes})))
+    return errors
 
 
 def check_unready_daemonset_pod_is_not_settled() -> list[str]:
+    errors = []
     upgraded = {GET_NODES: items(node(NODE, version=NEW_VERSION, cordoned=True))}
-    svclb = pod("svclb-traefik-x", namespace="kube-system", owner="DaemonSet", ready=False)
-    return expect_failure(
-        settled(**upgraded, **{get_pods(NODE): items(svclb)}), "daemonsets", "svclb-traefik-x"
-    )
+    pending = pod("svclb-traefik-x", namespace="kube-system", owner="DaemonSet", phase="Pending")
+    for svclb in (
+        pod("svclb-traefik-x", namespace="kube-system", owner="DaemonSet", ready=False),
+        *without_conditions(pending),
+    ):
+        result = settled(**upgraded, **{get_pods(NODE): items(svclb)})
+        errors.extend(expect_failure(result, "daemonsets", "svclb-traefik-x"))
+    return errors
 
 
 def check_upgraded_node_is_settled() -> list[str]:
@@ -445,7 +493,12 @@ def check_malformed_items_never_pass() -> list[str]:
         (preflight, pods, without(daemon, "spec.nodeName"), "spec.nodeName is missing"),
         (settled, pods, without(daemon, "metadata.name"), "metadata.name is missing"),
         (settled, pods, without(daemon, "status.phase"), "status.phase is missing"),
-        (settled, pods, without(daemon, "status.conditions"), "status.conditions is missing"),
+        (
+            settled,
+            pods,
+            replaced(daemon, "status.conditions", "Ready"),
+            "status.conditions is not of type list",
+        ),
         (settled, pods, ownerless, "metadata.ownerReferences[].kind is missing"),
         (
             settled,
@@ -474,16 +527,22 @@ def check_malformed_items_never_pass() -> list[str]:
         ),
         (settled, GET_NODES, without(upgraded, "metadata.name"), "metadata.name is missing"),
         (
-            settled,
+            preflight,
             GET_NODES,
-            without(upgraded, "status.conditions"),
-            "status.conditions is missing",
+            replaced(node(NODE), "status.conditions", "Ready"),
+            "status.conditions is not of type list",
         ),
         (
             settled,
             GET_NODES,
-            without(upgraded, "status.nodeInfo"),
-            "status.nodeInfo.kubeletVersion is missing",
+            replaced(upgraded, "status.conditions", "Ready"),
+            "status.conditions is not of type list",
+        ),
+        (
+            settled,
+            GET_NODES,
+            replaced(upgraded, "status.nodeInfo.kubeletVersion", 1),
+            "status.nodeInfo.kubeletVersion is not of type str",
         ),
         (
             preflight,
@@ -587,11 +646,15 @@ def main() -> int:
         "T6 detached volumes are ignored": check_detached_volume_is_ignored(),
         "T6 a cluster without Longhorn passes": check_cluster_without_longhorn_passes(),
         "T7 another node being out blocks": check_other_node_out_blocks(),
+        "T7 preflight ignores what it does not read": (
+            check_preflight_ignores_what_it_does_not_read()
+        ),
         "T7 a node that does not exist blocks": check_unknown_node_blocks(),
         "T7 an API server that is not ready blocks": check_unready_apiserver_blocks(),
         "T8 an old or NotReady kubelet is not settled": (
             check_old_or_unready_kubelet_is_not_settled()
         ),
+        "T8 other nodes do not matter to settled": check_settled_ignores_other_nodes(),
         "T9 an unready DaemonSet pod is not settled": check_unready_daemonset_pod_is_not_settled(),
         "T9 an upgraded node is settled": check_upgraded_node_is_settled(),
         "T10 missing data never passes": check_missing_data_never_passes(),
