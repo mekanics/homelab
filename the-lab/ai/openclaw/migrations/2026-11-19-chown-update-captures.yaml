@@ -11,21 +11,28 @@
 #    must be owned by the current user and not writable by other users"
 # and the Gateway cannot chown a foreign-owned mount root.
 #
-# The owner must change (doctor refuses a root owned by someone else and the
-# gateway cannot chown it). The mode must also be 0700: doctor takes its
-# pre-repair copy before its private-mode restore runs, and a group-writable
-# root (the 2775 an fsGroup walk leaves) is rejected as "writable by other
-# users". The pod no longer sets fsGroup, so nothing widens it again.
+# The owner is what must change: doctor refuses a root owned by someone
+# else, and the gateway cannot chown a mount root it does not own. Run this
+# Job again if the claim is ever recreated.
 #
-# The Job pod sets no fsGroup, so mounting the volume does not trigger a
-# kubelet permission walk.
+# The 0700 does not last. The pod still sets fsGroup 1000 (chart default,
+# with OnRootMismatch from values.yaml), so kubelet walks the volume at the
+# next mount and the root comes back as 2770. OpenClaw narrows it to 0700
+# again at start, which it can only do as the owner. Seen on 2026-12-26
+# with 2026.12.20: 2770 right after mount, 700 once init-doctor had run.
+#
+# This alone does not make the recovery copy work. As of 2026.12.20 doctor
+# also refuses /home/node, which the image leaves owned by uid 1000:
+#   "SQLite staging ancestor must not allow another user to replace its
+#    child: /home/node"
+#
+# The Job pod sets no fsGroup, so mounting the volume here does not trigger
+# a kubelet permission walk.
 #
 # Preconditions:
 #   1. The openclaw-update-captures claim exists and is bound (values
 #      synced). It is on pi-homelab-master-2.local with openclaw-data.
 #   2. Restart the pod afterwards so init-doctor runs against the new owner.
-#   3. The pod's fsGroup is removed (values.yaml); with fsGroup still set,
-#      the next mount walks the volume and re-adds group write.
 ---
 apiVersion: batch/v1
 kind: Job
