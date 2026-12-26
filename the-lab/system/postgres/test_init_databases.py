@@ -9,9 +9,11 @@ that database's role, and the unused rag_obsidian database must be gone.
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from helmcli import helm  # noqa: E402
 
 CHART_DIR = Path(__file__).resolve().parent
 
@@ -24,8 +26,8 @@ NO_EXTENSION_DATABASES = ("n8n", "paperless")
 
 
 def render() -> str:
-    templated = subprocess.run(
-        ["helm", "template", "postgres", str(CHART_DIR), "--namespace", "postgres"],
+    templated = helm(
+        ["template", "postgres", str(CHART_DIR), "--namespace", "postgres"],
         capture_output=True,
         text=True,
     )

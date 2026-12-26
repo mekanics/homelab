@@ -22,6 +22,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from helmcli import helm  # noqa: E402
+
 CHART_DIR = Path(__file__).resolve().parent
 LOCAL_DEP = Path(os.environ.get("OPENCLAW_CHART_DIR", "/Users/ajoly/Development/private/charts/charts/openclaw"))
 
@@ -105,15 +108,14 @@ def render() -> str:
         templates = CHART_DIR / "templates"
         if templates.is_dir():
             shutil.copytree(templates, work / "templates")
-        subprocess.run(
-            ["helm", "dependency", "build", str(work)],
+        helm(
+            ["dependency", "build", str(work)],
             check=True,
             capture_output=True,
             text=True,
         )
-        built = subprocess.run(
+        built = helm(
             [
-                "helm",
                 "template",
                 "openclaw",
                 str(work),
