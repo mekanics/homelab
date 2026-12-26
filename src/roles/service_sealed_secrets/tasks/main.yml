@@ -9,12 +9,25 @@
   tags:
     - secrets
 
+# Before the install, so that a failed install leaves a complete backup.
+- name: Back up the sealing keys in the cluster
+  ansible.builtin.import_tasks: backup.yml
+  when: >-
+    service_sealed_secrets_present.resources | length > 0
+    or (service_sealed_secrets_backup_keys | length > 0 and not ansible_check_mode)
+  tags:
+    - secrets
+
 - name: Install the controller
   ansible.builtin.import_tasks: install.yml
   tags:
     - secrets
 
-- name: Back up the sealing keys
+- name: Back up the first key of a new controller
   ansible.builtin.import_tasks: backup.yml
+  when:
+    - service_sealed_secrets_present.resources | length == 0
+    - service_sealed_secrets_backup_keys | length == 0
+    - not ansible_check_mode
   tags:
     - secrets

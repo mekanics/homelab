@@ -36,22 +36,35 @@ KEY_LABEL = "sealedsecrets.bitnami.com/sealed-secrets-key"
 FAKE_K8S_INFO = """
 import json, os
 from ansible.module_utils.basic import AnsibleModule
-m = AnsibleModule(argument_spec={k: dict(type=t) for k, t in dict(
+m = AnsibleModule(supports_check_mode=True, argument_spec={k: dict(type=t) for k, t in dict(
     api_version="str", kind="str", namespace="str", name="str", label_selectors="list").items()})
 state = json.load(open(os.environ["FAKE_CLUSTER"]))
 m.exit_json(changed=False, resources=state.get(m.params["kind"], []))
 """
 
 FAKE_CHANGE = """
-import json, os
+import json, os, uuid
 from ansible.module_utils.basic import AnsibleModule
-m = AnsibleModule(argument_spec={k: dict(type="raw") for k in ARGS})
+m = AnsibleModule(supports_check_mode=True, argument_spec={k: dict(type="raw") for k in ARGS})
 params = {k: v for k, v in m.params.items() if v is not None}
-if MODULE == "k8s" and any("resourceVersion" in item["metadata"] for item in params["definition"]):
-    m.fail_json(msg="resourceVersion should not be set on objects to be created")
-if MODULE == "helm" and os.path.exists(os.environ["FAKE_CLUSTER"] + ".helm-is-down"):
+if m.check_mode:
+    m.exit_json(changed=True)
+path = os.environ["FAKE_CLUSTER"]
+state = json.load(open(path))
+new = []
+if MODULE == "k8s":
+    new = params["definition"]
+    if any("resourceVersion" in item["metadata"] for item in new):
+        m.fail_json(msg="resourceVersion should not be set on objects to be created")
+elif state.get("helm_is_down"):
     m.fail_json(msg="cannot be reached")
-with open(os.environ["FAKE_CLUSTER"] + ".calls", "a") as calls:
+elif not state["Secret"]:
+    new = state.get("first_key", [])
+for item in new:
+    item["metadata"]["uid"] = str(uuid.uuid4())
+state["Secret"] += new
+json.dump(state, open(path, "w"))
+with open(path + ".calls", "a") as calls:
     calls.write(json.dumps([MODULE, params]) + "\\n")
 m.exit_json(changed=MODULE != "helm")
 """
@@ -109,7 +122,9 @@ class Sandbox:
         for name, args in (("k8s", K8S_ARGS), ("helm", HELM_ARGS)):
             (modules / f"{name}.py").write_text(f"MODULE = {name!r}\nARGS = {args!r}\n{FAKE_CHANGE}")
 
-    def play(self, *, hosts: str, variables: dict, **content: object) -> subprocess.CompletedProcess:
+    def play(
+        self, *, hosts: str, variables: dict, flags: Iterable[str] = (), **content: object
+    ) -> subprocess.CompletedProcess:
         playbook = self.dir / "play" / "play.yml"
         # ansible_become as a variable wins over `become: true` on a task.
         play = {
@@ -139,7 +154,7 @@ class Sandbox:
         if "roles" in content:
             env["ANSIBLE_COLLECTIONS_PATH"] = str(self.dir / "collections")
         return subprocess.run(
-            ["ansible-playbook", "-v", str(playbook)],
+            ["ansible-playbook", "-v", *flags, str(playbook)],
             env=env, cwd=self.dir, capture_output=True, text=True,
         )  # fmt: skip
 
@@ -167,7 +182,7 @@ def check_credentials_stay_out_of_the_output() -> list[str]:
     box = Sandbox()
     kubeconfig, token = box.dir / "play" / "kubeconfig.yaml", box.dir / "token"
     source = box.dir / "source"
-    source.write_text(FAKE)
+    source.write_text(f"server: https://127.0.0.1:6443\nclient-key-data: {FAKE}\n")
     k3s = "k3s_install/tasks/k3s.yml"
     read_config = lift(k3s, "Get Kubernetes config file")
     read_token = lift(k3s, "Get k3s token")
@@ -188,10 +203,12 @@ def check_credentials_stay_out_of_the_output() -> list[str]:
             lift("k3s_cilium/tasks/main.yml", "Rewrite kubeconfig to use API server VIP"),
         ],
     )
-    errors = failed(run) + box.leaks(run, FAKE, b64(FAKE))
+    errors = failed(run) + box.leaks(run, FAKE, b64(source.read_text()))
     for path in (kubeconfig, token):
         if not path.exists() or FAKE not in path.read_text():
             errors.append(f"{path.name} was not written")
+    if not errors and "https://192.0.2.2:6443" not in kubeconfig.read_text():
+        errors.append("the kubeconfig does not use the API server VIP")
     return errors
 
 
@@ -267,6 +284,10 @@ def check_every_secret_task_is_hidden() -> list[str]:
 # ── Sealed Secrets keys ──────────────────────────────────────────────────────
 
 
+def pem(kind: str, text: str) -> str:
+    return b64(f"-----BEGIN {kind}-----\n{text}\n-----END {kind}-----\n")
+
+
 def sealing_key(name: str, version: int = 1, label: str = "active") -> dict:
     """A sealing key the way the API server returns it."""
     return {
@@ -281,7 +302,7 @@ def sealing_key(name: str, version: int = 1, label: str = "active") -> dict:
             "resourceVersion": str(version),
             "creationTimestamp": "2026-01-01T00:00:00Z",
         },
-        "data": {"tls.crt": b64(f"crt-{name}"), "tls.key": b64(f"{FAKE}-{name}")},
+        "data": {"tls.crt": pem("CERTIFICATE", f"crt-{name}"), "tls.key": pem("PRIVATE KEY", f"{FAKE}-{name}")},
     }
 
 
@@ -297,22 +318,27 @@ class SealedSecrets:
             items = [sealing_key(name) for name in backup]
             self.file.write_text(yaml.safe_dump({"apiVersion": "v1", "kind": "List", "items": items}))
 
-    def set_live(self, keys: Iterable[dict]) -> None:
-        self.box.cluster.write_text(json.dumps({"Secret": list(keys)}))
+    def set_live(self, keys: Iterable[dict], **state: object) -> None:
+        self.box.cluster.write_text(json.dumps({"Secret": list(keys), **state}))
 
-    def run(self) -> subprocess.CompletedProcess:
+    def live(self) -> list[dict]:
+        return json.loads(self.box.cluster.read_text())["Secret"]
+
+    def run(self, *, check_mode: bool = False, **variables: object) -> subprocess.CompletedProcess:
         return self.box.play(
             hosts="localhost",
             variables={
                 "service_sealed_secrets_keys_file": str(self.file),
                 "service_sealed_secrets_key_retries": 1,
                 "service_sealed_secrets_key_delay": 0,
+                **variables,
             },
             roles=["service_sealed_secrets"],
+            flags=["--check"] if check_mode else [],
         )
 
     def saved(self) -> dict[str, dict]:
-        items = yaml.safe_load(self.file.read_text())["items"]
+        items = yaml.safe_load(self.file.read_text())["items"] if self.file.exists() else []
         return {item["metadata"]["name"]: item for item in items}
 
     def calls(self) -> list[tuple[str, dict]]:
@@ -334,7 +360,7 @@ class SealedSecrets:
         return [params["values"]["podAnnotations"] for module, params in self.calls() if module == "helm"][-1]
 
     def leaks(self, run: subprocess.CompletedProcess) -> list[str]:
-        return self.box.leaks(run, *(b64(f"{FAKE}-{name}") for name in "abc"))
+        return self.box.leaks(run, FAKE, *(sealing_key(name)["data"]["tls.key"] for name in "abc"))
 
 
 def expect(what: str, got: object, want: object) -> list[str]:
@@ -347,10 +373,11 @@ def check_backup_keeps_old_keys_and_adds_new_ones() -> list[str]:
     if errors := failed(run) + role.leaks(run):
         return errors
     saved = role.saved()
+    if errors := expect("keys in the backup", list(saved), ["a", "b", "c"]):
+        return errors
     wrong = [name for name, item in saved.items() if item["data"] != sealing_key(name)["data"]]
     return (
-        expect("keys in the backup", list(saved), ["a", "b", "c"])
-        + expect("keys with altered data", wrong, [])
+        expect("keys with altered data", wrong, [])
         + expect("labels", saved["c"]["metadata"]["labels"], {KEY_LABEL: "active"})
         + expect("mode of the backup", mode(role.file), "0o600")
     )
@@ -373,31 +400,71 @@ def check_rerun_changes_nothing() -> list[str]:
 
 def check_keys_are_restored_before_the_install() -> list[str]:
     role = SealedSecrets(live=[], backup=["a", "b"])
-    role.run()  # The fake cluster stays empty, so the backup step fails afterwards.
-    return expect("steps", role.changes(), ["restore a", "restore b", "install"])
+    return failed(role.run()) + expect("steps", role.changes(), ["restore a", "restore b", "install"])
 
 
 def check_controller_restarts_when_keys_were_restored() -> list[str]:
-    role = SealedSecrets(live=["a"], backup=["a"])
+    # The controller was installed with both keys, then the cluster lost one. A
+    # controller that restarted in between runs without it.
+    role = SealedSecrets(live=["a", "b"], backup=None)
     errors = failed(role.run())
     before = role.pod_annotations()
-    role.file.write_text(yaml.safe_dump({"items": [sealing_key("a"), sealing_key("b")]}))
+    remaining = [key for key in role.live() if key["metadata"]["name"] == "a"]
+    role.set_live(remaining)
     errors += failed(role.run())
-    errors += expect("pod annotations changed in one run", role.pod_annotations() != before, True)
+    after = role.pod_annotations()
+    errors += expect("pod annotations changed in one run", after != before, True)
 
     # The restore works, then Helm fails. The rerun finds nothing left to restore.
-    role = SealedSecrets(live=["a"], backup=["a", "b"])
-    helm_is_down = Path(f"{role.box.cluster}.helm-is-down")
-    helm_is_down.touch()
+    role.set_live(remaining, helm_is_down=True)
     errors += expect("the interrupted run fails", role.run().returncode != 0, True)
-    helm_is_down.unlink()
-    role.set_live([sealing_key("a"), sealing_key("b")])
+    role.set_live(role.live())
     errors += failed(role.run())
-    return (
-        errors
-        + expect("steps", role.changes(), ["restore b", "install"])
-        + expect("pod annotations changed after an interrupted run", role.pod_annotations() != before, True)
+    errors += expect(
+        "pod annotations changed after an interrupted run", role.pod_annotations() not in (before, after), True
     )
+    return errors
+
+
+def check_keys_are_saved_before_the_install() -> list[str]:
+    role = SealedSecrets(live=[], backup=["a"])
+    role.set_live([sealing_key("a"), sealing_key("b")], helm_is_down=True)
+    run = role.run()
+    return expect("the role fails", run.returncode != 0, True) + expect(
+        "keys in the backup", list(role.saved()), ["a", "b"]
+    )
+
+
+def check_a_different_key_with_the_same_name_stops_the_role() -> list[str]:
+    role = SealedSecrets(live=[], backup=["a", "b"])
+    role.set_live([{**sealing_key("a"), "data": sealing_key("c")["data"]}])
+    before = role.file.read_bytes()
+    run = role.run()
+    return (
+        expect("the role fails", run.returncode != 0, True)
+        + expect("the reason is given", "same name" in run.stdout, True)
+        + expect("backup unchanged", role.file.read_bytes() == before, True)
+        + expect("cluster changes", role.changes(), [])
+        + role.leaks(run)
+    )
+
+
+def check_a_new_key_needs_consent() -> list[str]:
+    # Forgetting the backup in a rebuild must not end in a green run with a key
+    # that decrypts nothing.
+    role = SealedSecrets(live=[], backup=None)
+    role.set_live([], first_key=[sealing_key("a")])
+    run = role.run()
+    errors = expect("refused without a backup", run.returncode != 0, True)
+    errors += expect("the way out is given", "NEW_KEYS=true" in run.stdout, True)
+    errors += expect("cluster changes", role.changes(), [])
+    errors += failed(role.run(service_sealed_secrets_allow_new_key="true"))
+    return errors or expect("keys in the backup", list(role.saved()), ["a"])
+
+
+def check_check_mode_works_on_an_empty_cluster() -> list[str]:
+    role = SealedSecrets(live=[], backup=["a"])
+    return failed(role.run(check_mode=True)) + expect("cluster changes", role.changes(), [])
 
 
 def check_backup_follows_a_changed_label() -> list[str]:
@@ -417,7 +484,9 @@ def check_unreadable_backup_stops_the_role() -> list[str]:
         del key[part]
         incomplete.append(yaml.safe_dump({"items": [sealing_key("b"), key]}))
     only_certificate = {"tls.crt": sealing_key("a")["data"]["tls.crt"]}
-    incomplete.append(yaml.safe_dump({"items": [{**sealing_key("a"), "data": only_certificate}]}))
+    cut_short = {**sealing_key("a")["data"], "tls.key": sealing_key("a")["data"]["tls.key"][:40]}
+    for data in (only_certificate, cut_short):
+        incomplete.append(yaml.safe_dump({"items": [{**sealing_key("a"), "data": data}]}))
     for text in ("", "not a key list", "a: [", "kind: List\nitems: []\n", *incomplete):
         role = SealedSecrets(live=["b"], backup=[])
         role.file.write_text(text)
@@ -431,7 +500,7 @@ def check_unreadable_backup_stops_the_role() -> list[str]:
 
 def check_no_keys_means_no_backup() -> list[str]:
     role = SealedSecrets(live=[], backup=None)
-    run = role.run()
+    run = role.run(service_sealed_secrets_allow_new_key=True)
     return expect("the role fails", run.returncode != 0, True) + expect(
         "a backup was written", role.file.exists(), False
     )
@@ -445,6 +514,10 @@ CHECKS = {
     "a rerun changes nothing": check_rerun_changes_nothing,
     "keys are restored before the install": check_keys_are_restored_before_the_install,
     "the controller restarts when keys were restored": check_controller_restarts_when_keys_were_restored,
+    "keys are saved before the install": check_keys_are_saved_before_the_install,
+    "a different key with the same name stops the role": check_a_different_key_with_the_same_name_stops_the_role,
+    "a new key needs consent": check_a_new_key_needs_consent,
+    "check mode works on an empty cluster": check_check_mode_works_on_an_empty_cluster,
     "the backup follows a changed label": check_backup_follows_a_changed_label,
     "an unreadable backup stops the role": check_unreadable_backup_stops_the_role,
     "no keys means no backup": check_no_keys_means_no_backup,

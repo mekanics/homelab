@@ -15,19 +15,20 @@
 
     - name: Check that the backup holds sealing keys
       ansible.builtin.assert:
-        that:
-          - service_sealed_secrets_backup_keys | length > 0
-          - service_sealed_secrets_backup_keys | map(attribute='type') | reject('eq', 'kubernetes.io/tls') | length == 0
-          - service_sealed_secrets_backup_keys | map(attribute='metadata.name') | reject('truthy') | length == 0
-          - >-
-            service_sealed_secrets_backup_keys | map(attribute='metadata.namespace')
-            | reject('eq', service_sealed_secrets_namespace) | length == 0
-          - >-
-            service_sealed_secrets_backup_keys | map(attribute='metadata.labels')
-            | reject('contains', 'sealedsecrets.bitnami.com/sealed-secrets-key') | length == 0
-          - service_sealed_secrets_backup_keys | map(attribute='data') | reject('contains', 'tls.crt') | length == 0
-          - service_sealed_secrets_backup_keys | map(attribute='data') | reject('contains', 'tls.key') | length == 0
+        that: service_sealed_secrets_backup_keys | length > 0
       when: service_sealed_secrets_backup_stat.stat.exists
+      no_log: true
+
+    - name: Check every sealing key in the backup
+      ansible.builtin.assert:
+        that:
+          - item.type == 'kubernetes.io/tls'
+          - item.metadata.name | length > 0
+          - item.metadata.namespace == service_sealed_secrets_namespace
+          - "'sealedsecrets.bitnami.com/sealed-secrets-key' in item.metadata.labels"
+          - item.data['tls.crt'] | b64decode is search('-----END CERTIFICATE-----\\s*$')
+          - item.data['tls.key'] | b64decode is search('-----END [A-Z ]*PRIVATE KEY-----\\s*$')
+      loop: '{{ service_sealed_secrets_backup_keys }}'
       no_log: true
   rescue:
     # Going on would overwrite what may be the only copy of the keys.
@@ -47,6 +48,36 @@
   register: service_sealed_secrets_present
   no_log: true
 
+- name: Compare the cluster with the backup
+  block:
+    - name: Check that keys with the same name are the same key
+      ansible.builtin.assert:
+        that: item.data == (service_sealed_secrets_same_name | first | default(item)).data
+      vars:
+        service_sealed_secrets_same_name: >-
+          {{ service_sealed_secrets_backup_keys | selectattr('metadata.name', 'eq', item.metadata.name) | list }}
+      loop: '{{ service_sealed_secrets_present.resources }}'
+      no_log: true
+  rescue:
+    - name: Stop because a key would be lost
+      ansible.builtin.fail:
+        msg: >-
+          A sealing key in the cluster has the same name as one in
+          {{ service_sealed_secrets_keys_file }}, but is a different key. Nothing was changed.
+          Check that this is the right cluster and the right backup.
+
+# In a rebuild, this is a forgotten backup. The new key would decrypt nothing.
+- name: Stop because there is no key at all
+  ansible.builtin.fail:
+    msg: >-
+      The cluster has no sealing key and {{ service_sealed_secrets_keys_file }} does not exist.
+      Put the backup there to be able to decrypt the SealedSecrets in git. For a
+      new installation without a backup, add NEW_KEYS=true to the make command.
+  when:
+    - service_sealed_secrets_backup_keys | length == 0
+    - service_sealed_secrets_present.resources | length == 0
+    - not service_sealed_secrets_allow_new_key | bool
+
 # The template also drops fields such as resourceVersion, which a backup made
 # with kubectl has and the API server refuses.
 - name: Restore the missing sealing keys
@@ -59,11 +90,4 @@
          | rejectattr('metadata.name', 'in', service_sealed_secrets_present.resources | map(attribute='metadata.name') | list)
          | list }}
   when: service_sealed_secrets_listed_keys | length > 0
-  no_log: true
-
-- name: Fingerprint the names of the sealing keys
-  ansible.builtin.set_fact:
-    service_sealed_secrets_fingerprint: >-
-      {{ (service_sealed_secrets_backup_keys + service_sealed_secrets_present.resources)
-         | map(attribute='metadata.name') | unique | sort | join(' ') | hash('sha256') }}
   no_log: true

@@ -17,6 +17,9 @@ PRIVATE=umask 077 &&
 PLAY_CMD=$(PRIVATE) ansible-playbook
 # Restrict cluster-upgrade to one node: make cluster-upgrade LIMIT=<inventory host>
 LIMIT ?=
+# Install Sealed Secrets without a key backup: make sealed-secrets NEW_KEYS=true
+NEW_KEYS ?=
+SERVICES_ARGS=$(if $(filter true,$(NEW_KEYS)), -e service_sealed_secrets_allow_new_key=true)
 
 # Load the env settings so they can be read into the Ansible config
 -include ./.env
@@ -80,11 +83,11 @@ cilium-upgrade: about lint
 
 cluster-bootstrap: about lint
 > @echo "Configuring Kubernetes cluster-wide services"
-> $(PLAY_CMD) src/02-playbook-services.yml
+> $(PLAY_CMD) src/02-playbook-services.yml$(SERVICES_ARGS)
 
 sealed-secrets: about lint
 > @echo "Install Sealed Secrets, restore missing sealing keys and back them all up"
-> $(PLAY_CMD) src/02-playbook-services.yml --tags secrets
+> $(PLAY_CMD) src/02-playbook-services.yml --tags secrets$(SERVICES_ARGS)
 
 lab-bootstrap: about lint
 > @echo "Start the lab Kubernetes cluster-wide services"

@@ -17,8 +17,8 @@ The controller decrypts with its private sealing keys. If the cluster is lost an
 `make sealed-secrets` does three things, and is safe to repeat:
 
 1. Restores the keys that are in the backup but not in the cluster.
-2. Installs the controller.
-3. Adds every key in the cluster to the backup. It never removes one.
+2. Adds every key in the cluster to the backup. It never removes one.
+3. Installs the controller.
 
 The backup is the file set in `service_sealed_secrets_keys_file` (see `defaults/main.yml`). It holds private keys in plain text: keep it out of git, and keep a second copy in a password manager.
 
@@ -44,6 +44,8 @@ kubeseal --recovery-unseal --recovery-private-key <backup> < sealedsecret.yml > 
 ### Rebuilding the cluster
 
 Put the backup in its place on the machine that runs Ansible and point `K8S_AUTH_KUBECONFIG` at the new cluster. Then run `make cluster-bootstrap` as usual. The keys are restored before the controller starts.
+
+Without the backup the playbook stops, because a new key cannot decrypt anything in git. For a new installation that has no backup yet, add `NEW_KEYS=true` to the `make` command.
 
 ## Info
 

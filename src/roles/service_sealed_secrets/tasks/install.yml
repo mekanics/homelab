@@ -1,7 +1,23 @@
 ---
-# The controller reads its keys only when it starts. The fingerprint changes with
-# the set of keys, so Helm restarts the controller after a restore, also when the
-# run that restored them failed before this task.
+- name: Read the sealing keys the controller will start with
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: '{{ service_sealed_secrets_namespace }}'
+    label_selectors:
+      - sealedsecrets.bitnami.com/sealed-secrets-key
+  register: service_sealed_secrets_installed
+  no_log: true
+
+# The controller reads its keys only when it starts. A restored key gets a new
+# uid, so the fingerprint changes and Helm restarts the controller, also when the
+# run that restored the key failed before the install.
+- name: Fingerprint the sealing keys
+  ansible.builtin.set_fact:
+    service_sealed_secrets_fingerprint: >-
+      {{ service_sealed_secrets_installed.resources | map(attribute='metadata.uid') | sort | join(' ') | hash('sha256') }}
+  no_log: true
+
 - name: Deploy the Sealed Secrets controller
   kubernetes.core.helm:
     name: sealed-secrets-controller

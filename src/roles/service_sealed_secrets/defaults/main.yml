@@ -9,6 +9,10 @@ service_sealed_secrets_namespace: kube-system
 # checkout uses the same file.
 service_sealed_secrets_keys_file: "{{ lookup('env', 'HOME') }}/.kube/homelab-sealed-secrets-keys.yaml"
 
+# Without a backup and without keys in the cluster, the controller would create a
+# key that cannot decrypt anything in git. Only right for a new installation.
+service_sealed_secrets_allow_new_key: false
+
 # A new controller needs a moment to create its first key.
 service_sealed_secrets_key_retries: 12
 service_sealed_secrets_key_delay: 5
