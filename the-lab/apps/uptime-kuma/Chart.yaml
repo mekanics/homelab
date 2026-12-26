@@ -3,5 +3,5 @@ name: uptime-kuma
 version: 0.0.0
 dependencies:
   - name: uptime-kuma
-    version: 0.7.3
+    version: 0.7.5
     repository: https://mekanics.github.io/charts/
