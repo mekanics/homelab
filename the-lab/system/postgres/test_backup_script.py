@@ -17,6 +17,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from helmcli import helm  # noqa: E402
+
 CHART_DIR = Path(__file__).resolve().parent
 RETAIN = 3
 DUMP_SQL = "".join(f"INSERT INTO t VALUES ({n});\n" for n in range(2000))
@@ -38,9 +41,9 @@ esac
 
 
 def render() -> str:
-    templated = subprocess.run(
+    templated = helm(
         [
-            "helm", "template", "postgres", str(CHART_DIR),
+            "template", "postgres", str(CHART_DIR),
             "--namespace", "postgres",
             "--set", f"backup.retainCount={RETAIN}",
         ],

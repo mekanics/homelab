@@ -31,6 +31,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from helmcli import helm  # noqa: E402
+
 CHART_DIR = Path(__file__).resolve().parent
 LAB_DIR = CHART_DIR.parents[1]
 RELEASE = "monitoring-system"
@@ -61,8 +64,8 @@ def build_chart(work: Path) -> tuple[Path, Path]:
     """Return (our chart, a chart-defaults chart) with dependencies built."""
     ours = work / "ours"
     shutil.copytree(CHART_DIR, ours, ignore=shutil.ignore_patterns("__pycache__"))
-    subprocess.run(
-        ["helm", "dependency", "build", "--skip-refresh", str(ours)],
+    helm(
+        ["dependency", "build", "--skip-refresh", str(ours)],
         check=True,
         capture_output=True,
         text=True,
@@ -76,8 +79,8 @@ def build_chart(work: Path) -> tuple[Path, Path]:
 
 
 def render(chart: Path) -> list[str]:
-    built = subprocess.run(
-        ["helm", "template", RELEASE, str(chart), "--namespace", RELEASE],
+    built = helm(
+        ["template", RELEASE, str(chart), "--namespace", RELEASE],
         check=True,
         capture_output=True,
         text=True,

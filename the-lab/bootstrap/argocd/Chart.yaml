@@ -2,6 +2,9 @@ apiVersion: v2
 name: argocd
 version: 0.0.0
 dependencies:
+  # Argo CD renders every chart with its bundled Helm (v4.3.3 in Argo CD
+  # v3.6.7). If a bump changes the Helm major, update ARGO_HELM_MAJOR in
+  # the-lab/helmcli.py.
   - name: argo-cd
     version: 10.20.14
     repository: https://argoproj.github.io/argo-helm

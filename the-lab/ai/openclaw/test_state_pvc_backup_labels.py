@@ -15,14 +15,21 @@ one volumeMount uses the state directory.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from helmcli import helm  # noqa: E402
+
 CHART_DIR = Path(__file__).resolve().parent
-LOCAL_DEP = Path("/Users/ajoly/Development/private/charts/charts/openclaw")
+# Helm resolves relative file:// dependencies from the temporary wrapper.
+LOCAL_DEP = Path(
+    os.environ.get("OPENCLAW_CHART_DIR", "/Users/ajoly/Development/private/charts/charts/openclaw")
+).resolve()
 
 REQUIRED = {
     "recurring-job.longhorn.io/source": "enabled",
@@ -45,16 +52,53 @@ CAPTURES_MOUNT = "/home/node/.openclaw-state.update-captures"
 CAPTURES_CLAIM = "openclaw-update-captures"
 
 
-def local_dep_version() -> str:
-    for line in (LOCAL_DEP / "Chart.yaml").read_text().splitlines():
-        if line.startswith("version:"):
-            return line.split(":", 1)[1].strip()
-    raise SystemExit(f"no version in {LOCAL_DEP}/Chart.yaml")
+def _read_version(chart_yaml: str, query: str, source: str) -> str:
+    version = subprocess.run(
+        ["yq", "-r", query],
+        input=chart_yaml,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if not version or version == "null":
+        raise SystemExit(f"no version in {source}")
+    return version
+
+
+def local_dep_version(chart_dir: Path) -> str:
+    path = chart_dir / "Chart.yaml"
+    return _read_version(path.read_text(), ".version", str(path))
+
+
+def dep_version(chart_yaml: str, name: str) -> str:
+    """Version of the dependency `name` in the text of a Chart.yaml."""
+    return _read_version(
+        chart_yaml,
+        f'.dependencies[] | select(.name == "{name}") | .version',
+        f"Chart.yaml for dependency {name}",
+    )
+
+
+def pinned_dep_version() -> str:
+    """dep_version of `openclaw` in the-lab/ai/openclaw/Chart.yaml."""
+    return dep_version((CHART_DIR / "Chart.yaml").read_text(), "openclaw")
+
+
+def check_pin(pinned: str, local: str) -> None:
+    """Raise SystemExit when the pinned and the local chart version differ."""
+    if pinned != local:
+        raise SystemExit(
+            f"openclaw chart pin is {pinned} but {LOCAL_DEP} is {local}: "
+            "check out the pinned version or set OPENCLAW_CHART_DIR."
+        )
 
 
 def render() -> str:
     if not LOCAL_DEP.is_dir():
         raise SystemExit(f"openclaw chart not found at {LOCAL_DEP}")
+    pinned = pinned_dep_version()
+    check_pin(pinned, local_dep_version(LOCAL_DEP))
+    repository = f"file://{LOCAL_DEP}"
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "Chart.yaml").write_text(
@@ -65,8 +109,8 @@ def render() -> str:
                     "version: 0.0.0",
                     "dependencies:",
                     "  - name: openclaw",
-                    f"    version: {local_dep_version()}",
-                    f"    repository: file://{LOCAL_DEP}",
+                    f"    version: {pinned}",
+                    f"    repository: {json.dumps(repository)}",
                 ]
             )
             + "\n"
@@ -75,15 +119,14 @@ def render() -> str:
         templates = CHART_DIR / "templates"
         if templates.is_dir():
             shutil.copytree(templates, work / "templates")
-        subprocess.run(
-            ["helm", "dependency", "build", str(work)],
+        helm(
+            ["dependency", "build", str(work)],
             check=True,
             capture_output=True,
             text=True,
         )
-        built = subprocess.run(
+        built = helm(
             [
-                "helm",
                 "template",
                 "openclaw",
                 str(work),

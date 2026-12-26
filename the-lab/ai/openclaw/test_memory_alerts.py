@@ -23,6 +23,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from helmcli import helm  # noqa: E402
+
 CHART_DIR = Path(__file__).resolve().parent
 RULE_TEMPLATE = "prometheusrule.yaml"
 VMALERT_TOOL_IMAGE = "victoriametrics/vmalert-tool:v1.152.0"
@@ -165,8 +168,8 @@ def render_rule_groups() -> str:
         shutil.copy(
             CHART_DIR / "templates" / RULE_TEMPLATE, work / "templates" / RULE_TEMPLATE
         )
-        built = subprocess.run(
-            ["helm", "template", "openclaw", str(work), "--namespace", "openclaw"],
+        built = helm(
+            ["template", "openclaw", str(work), "--namespace", "openclaw"],
             check=True,
             capture_output=True,
             text=True,

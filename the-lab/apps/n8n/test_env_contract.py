@@ -9,10 +9,12 @@ stop future default flips from changing behaviour.
 from __future__ import annotations
 
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from helmcli import helm  # noqa: E402
 
 CHART_DIR = Path(__file__).resolve().parent
 WEBHOOK_URL = "https://workflow.mekanics.ch"
@@ -32,17 +34,16 @@ def render() -> str:
         templates = CHART_DIR / "templates"
         if templates.is_dir():
             shutil.copytree(templates, work / "templates")
-        built = subprocess.run(
-            ["helm", "dependency", "build", str(work)],
+        built = helm(
+            ["dependency", "build", str(work)],
             capture_output=True,
             text=True,
         )
         if built.returncode != 0:
             sys.stderr.write(built.stderr or built.stdout)
             raise SystemExit("helm dependency build failed")
-        templated = subprocess.run(
+        templated = helm(
             [
-                "helm",
                 "template",
                 "n8n",
                 str(work),
