@@ -10,14 +10,20 @@ openclaw:
   debug:
     enabled: false
 
-  # Default policy is Always, which rewrites every file on each volume at
-  # every start. The state volume now holds the whole home, and that walk is
-  # slow enough for kubelet to warn. OnRootMismatch skips it when the root is
-  # already group-owned and at least 2770. Doctor may still chmod the root to
-  # 700; the following start walks once and restores 2770. That is safe
-  # because the mount is the volume itself, not an NFS subPath.
+  # No fsGroup. With one set, kubelet walks every volume at mount and gives
+  # the group access to the stores OpenClaw keeps private (client/, control/
+  # and the state root come back as 2770). OpenClaw narrows them again at
+  # start, but drops log records until it has. Nothing needs the group: uid
+  # 1024 owns the data, compile-cache and update-captures volumes
+  # (migrations/2026-10-15-chown-uid-1024.yaml,
+  # migrations/2026-11-19-chown-update-captures.yaml), the emptyDirs are
+  # world-writable, and NFS ignores fsGroup.
+  # A new volume on this pod is root-owned and not writable by 1024: hand it
+  # over with a migration Job first.
+  # false, not null: Argo CD renders with Helm 4, which keeps the chart's
+  # fsGroup 1000 when this key is null. Chart 0.7.0+ honours false.
   podSecurityContext:
-    fsGroupChangePolicy: OnRootMismatch
+    fsGroup: false
 
   # The NFS export maps every client uid to admin, so the home share
   # reports 1024:100 as the owner of everything. OpenClaw blocks npm
@@ -181,7 +187,7 @@ openclaw:
     # a hard sibling of OPENCLAW_STATE_DIR (src/infra/update-capture-paths.ts).
     # Unmounted, that path is the read-only rootfs: the capture fails with
     # EROFS and the private-mode restore that runs with it never happens, so
-    # an fsGroup walk that widened client/ to 2770 leaves init-doctor stuck on
+    # an fsGroup walk that widened client/ to 2770 left init-doctor stuck on
     # "Client credential directory is unsafe". It cannot be a directory on
     # the data volume (a sibling of the mount point is outside it) and a
     # second Volume entry for the data claim leaves the pod Pending, so it
