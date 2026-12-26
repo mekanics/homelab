@@ -4,8 +4,8 @@
 Helm 3 and Helm 4 render some values differently, so a chart test that runs
 on the wrong major can pass on a change Argo CD would not apply. The wrapper
 must refuse that Helm, or one whose version it cannot read, and say what to do
-when there is none. Otherwise it passes the call through unchanged, to the
-same binary it checked.
+when there is none. It must also refuse a call that could run anything but the
+binary it checked with the arguments it was given.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ WRONG_MAJOR = (
     "Helm 3.20.2 found; Argo CD renders with Helm 4. "
     "Install Helm 4 or set HELM=/path/to/helm."
 )
+ALLOWED = "allowed: capture_output, check, cwd, env, input, text, timeout."
 
 
 def script(path: Path, version_command: str, label: str = "ran") -> str:
@@ -38,7 +39,7 @@ def stub(path: Path, version: str, label: str = "ran") -> str:
     return script(path, f'echo "{version}"', label)
 
 
-def outcome(args: list[str], **run_kwargs) -> tuple[type[BaseException] | None, str]:
+def outcome(args: object, **run_kwargs) -> tuple[type[BaseException] | None, str]:
     """Return the exception type and message of a call, or (None, "") if it ran.
 
     The type matters: a refusal is a SystemExit. Any other exception with the
@@ -125,6 +126,34 @@ def main() -> int:
         expected = "helm() picks the binary itself; do not pass executable=."
         if raised is not SystemExit or message != expected:
             failures.append(f"executable= not refused: {raised} {message!r}")
+
+        raised, message = outcome(["template", "x"], shell=True)
+        expected = f"helm() does not accept shell=; {ALLOWED}"
+        if raised is not SystemExit or message != expected:
+            failures.append(f"shell= not refused: {raised} {message!r}")
+
+        raised, message = outcome(["template", "x"], stdout=None, preexec_fn=None)
+        expected = f"helm() does not accept preexec_fn=; {ALLOWED}"
+        if raised is not SystemExit or message != expected:
+            failures.append(f"preexec_fn= not refused: {raised} {message!r}")
+
+        raised, message = outcome("template x")
+        expected = "helm() takes its arguments as a list of strings."
+        if raised is not SystemExit or message != expected:
+            failures.append(f"string arguments not refused: {raised} {message!r}")
+
+        result = helm(
+            ["template", "x"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+            input="",
+            cwd="/",
+            env={"PATH": ""},
+        )
+        if result.stdout != "ran: template x\n":
+            failures.append(f"allowed arguments not passed through: {result}")
 
     if failures:
         print(*failures, sep="\n", file=sys.stderr)
