@@ -93,7 +93,9 @@ def pod(
     }
 
 
-def budget(name: str, selector: dict, *, namespace: str = "postgres", allowed: int = 0) -> dict:
+def budget(
+    name: str, selector: dict | None, *, namespace: str = "postgres", allowed: int = 0
+) -> dict:
     return {
         "metadata": {"namespace": namespace, "name": name},
         "spec": {"minAvailable": 1, "selector": selector},
@@ -113,6 +115,17 @@ def without(item: dict, path: str) -> dict:
     for key in parents:
         parent = parent[key]
     del parent[last]
+    return item
+
+
+def replaced(item: dict, path: str, value: object) -> dict:
+    """A copy of the item with another value at the dotted path."""
+    item = copy.deepcopy(item)
+    *parents, last = path.split(".")
+    parent = item
+    for key in parents:
+        parent = parent[key]
+    parent[last] = value
     return item
 
 
@@ -261,7 +274,14 @@ def check_budget_selects_as_kubernetes_does() -> list[str]:
             web,
             False,
         ),
+        "empty label value": (
+            budget("b", {"matchLabels": {"app": ""}}),
+            pod("web-0", labels={"app": ""}),
+            True,
+        ),
         "empty selector": (budget("b", {}), web, True),
+        "no selector": (without(budget("b", app), "spec.selector"), web, False),
+        "null selector": (budget("b", None), web, False),
         "another namespace": (budget("b", app, namespace="other"), web, False),
         "an eviction left": (budget("b", app, allowed=1), web, False),
         "no status yet": ({**budget("b", app), "status": {}}, web, True),
@@ -397,48 +417,162 @@ def check_missing_data_never_passes() -> list[str]:
 
 
 def check_malformed_items_never_pass() -> list[str]:
-    def expression_budget(**expression: object) -> dict:
-        return budget("b", {"matchExpressions": [{"key": "app", **expression}]})
+    """Each item gives exit 2 and a message that says what is wrong with it."""
+
+    def expression(**fields: object) -> dict:
+        return budget("b", {"matchExpressions": [{"key": "app", **fields}]})
 
     degraded = volume("pvc-rebuilding", "attached", "degraded")
     daemon = pod("svclb-traefik-x", owner="DaemonSet", ready=False)
     ownerless = copy.deepcopy(daemon)
     del ownerless["metadata"]["ownerReferences"][0]["kind"]
     upgraded = node(NODE, version=NEW_VERSION)
+    web_budget = budget("b", {"matchLabels": {"app": "web"}})
     pods = get_pods(NODE)
+    values = "spec.selector.matchExpressions[].values"
     cases = (
-        (volumes, GET_VOLUMES, without(degraded, "status.state"), "status.state"),
-        (preflight, GET_VOLUMES, without(degraded, "status.state"), "status.state"),
-        (volumes, GET_VOLUMES, without(degraded, "status.robustness"), "status.robustness"),
-        (volumes, GET_VOLUMES, {}, "metadata.name"),
-        (volumes, GET_VOLUMES, None, "metadata.name"),
-        (settled, pods, without(daemon, "spec.nodeName"), "spec.nodeName"),
-        (preflight, pods, without(daemon, "spec.nodeName"), "spec.nodeName"),
-        (settled, pods, without(daemon, "metadata.name"), "metadata.name"),
-        (settled, pods, without(daemon, "status.phase"), "status.phase"),
-        (settled, pods, without(daemon, "status.conditions"), "status.conditions"),
-        (settled, pods, ownerless, "kind"),
-        (preflight, GET_NODES, without(node(NODE), "metadata.name"), "metadata.name"),
-        (settled, GET_NODES, without(upgraded, "metadata.name"), "metadata.name"),
-        (settled, GET_NODES, without(upgraded, "status.conditions"), "status.conditions"),
-        (settled, GET_NODES, without(upgraded, "status.nodeInfo"), "status.nodeInfo"),
-        (preflight, GET_BUDGETS, without(PRIMARY_BUDGET, "metadata.namespace"), "namespace"),
-        (preflight, GET_BUDGETS, without(PRIMARY_BUDGET, "spec.selector"), "spec.selector"),
-        (preflight, GET_BUDGETS, expression_budget(values=["web"]), "operator"),
-        (preflight, GET_BUDGETS, expression_budget(operator="In"), "values"),
-        (preflight, GET_BUDGETS, expression_budget(operator="Near", values=["web"]), "Near"),
+        (volumes, GET_VOLUMES, without(degraded, "status.state"), "status.state is missing"),
+        (preflight, GET_VOLUMES, without(degraded, "status.state"), "status.state is missing"),
+        (
+            volumes,
+            GET_VOLUMES,
+            without(degraded, "status.robustness"),
+            "status.robustness is missing",
+        ),
+        (volumes, GET_VOLUMES, {}, "metadata.name is missing"),
+        (volumes, GET_VOLUMES, None, "metadata.name is missing"),
+        (settled, pods, without(daemon, "spec.nodeName"), "spec.nodeName is missing"),
+        (preflight, pods, without(daemon, "spec.nodeName"), "spec.nodeName is missing"),
+        (settled, pods, without(daemon, "metadata.name"), "metadata.name is missing"),
+        (settled, pods, without(daemon, "status.phase"), "status.phase is missing"),
+        (settled, pods, without(daemon, "status.conditions"), "status.conditions is missing"),
+        (settled, pods, ownerless, "metadata.ownerReferences[].kind is missing"),
+        (
+            settled,
+            pods,
+            replaced(daemon, "metadata.ownerReferences", ""),
+            "metadata.ownerReferences is not of type list",
+        ),
+        (
+            preflight,
+            pods,
+            replaced(daemon, "metadata.labels", ""),
+            "metadata.labels is not of type dict",
+        ),
+        (
+            preflight,
+            pods,
+            replaced(daemon, "metadata.labels", {"app": None}),
+            "metadata.labels has a value that is not a string",
+        ),
+        (preflight, GET_NODES, without(node(NODE), "metadata.name"), "metadata.name is missing"),
+        (
+            preflight,
+            GET_NODES,
+            replaced(node(NODE), "spec.unschedulable", ""),
+            "spec.unschedulable is not of type bool",
+        ),
+        (settled, GET_NODES, without(upgraded, "metadata.name"), "metadata.name is missing"),
+        (
+            settled,
+            GET_NODES,
+            without(upgraded, "status.conditions"),
+            "status.conditions is missing",
+        ),
+        (
+            settled,
+            GET_NODES,
+            without(upgraded, "status.nodeInfo"),
+            "status.nodeInfo.kubeletVersion is missing",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            without(web_budget, "metadata.namespace"),
+            "metadata.namespace is missing",
+        ),
+        (preflight, GET_BUDGETS, without(web_budget, "spec"), "spec is missing"),
+        (
+            preflight,
+            GET_BUDGETS,
+            replaced(web_budget, "status.disruptionsAllowed", True),
+            "status.disruptionsAllowed is not of type int",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            replaced(web_budget, "spec.selector", ""),
+            "spec.selector is not of type dict",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            budget("b", {"matchLabels": ""}),
+            "spec.selector.matchLabels is not of type dict",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            budget("b", {"matchLabels": {"app": None}}),
+            "spec.selector.matchLabels has a value that is not a string",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            budget("b", {"matchExpressions": ""}),
+            "spec.selector.matchExpressions is not of type list",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            expression(values=["web"]),
+            "spec.selector.matchExpressions[].operator is missing",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            expression(operator="Near", values=["web"]),
+            "unknown label selector operator 'Near'",
+        ),
+        (preflight, GET_BUDGETS, expression(operator="In"), f"{values} is empty for In"),
+        (preflight, GET_BUDGETS, expression(operator="In", values=[]), f"{values} is empty for In"),
+        (
+            preflight,
+            GET_BUDGETS,
+            expression(operator="NotIn", values=[]),
+            f"{values} is empty for NotIn",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            expression(operator="In", values=[None]),
+            f"{values} has a value that is not a string",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            expression(operator="Exists", values=["web"]),
+            f"{values} is not empty for Exists",
+        ),
+        (
+            preflight,
+            GET_BUDGETS,
+            expression(operator="DoesNotExist", values=["web"]),
+            f"{values} is not empty for DoesNotExist",
+        ),
     )
     errors = []
-    for run, command, item, field in cases:
+    for run, command, item, diagnosis in cases:
         # A sound pod, so that a budget's selector has something to match.
         overrides = {pods: items(pod("web-0", labels={"app": "web"})), command: items(item)}
         if run is settled and command != GET_NODES:
             overrides[GET_NODES] = items(upgraded)
         result = run(**overrides)
         found = expect_no_answer(result, command)
-        if field not in result.stderr:
-            found.append(f"{command}: {field} not named in stderr: {result.stderr.strip()}")
-        errors.extend(f"{run.__name__} without {field}: {error}" for error in found)
+        # The command itself contains "spec.nodeName", so it must not count.
+        if diagnosis not in result.stderr.replace(command, ""):
+            found.append(f"not in stderr: {result.stderr.strip()}")
+        errors.extend(f"{run.__name__}, {diagnosis}: {error}" for error in found)
     return errors
 
 
