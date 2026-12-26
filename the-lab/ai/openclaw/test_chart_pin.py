@@ -10,8 +10,10 @@ another. So render() must stop unless the checkout is the pinned version.
 from __future__ import annotations
 
 import sys
+import tempfile
+from pathlib import Path
 
-from test_state_pvc_backup_labels import check_pin, dep_version
+from test_state_pvc_backup_labels import check_pin, dep_version, local_dep_version
 
 WRAPPER = """\
 apiVersion: v2
@@ -32,6 +34,13 @@ def main() -> int:
     if version != "1.2.3":
         print("openclaw dependency version:", version, file=sys.stderr)
         return 1
+
+    # YAML quoting and comments do not change the local chart version.
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "Chart.yaml").write_text(
+            'version: "1.2.3" # chart release\nappVersion: 9.9.9\n'
+        )
+        check_pin(version, local_dep_version(Path(tmp)))
 
     try:
         check_pin("0.6.0", "0.7.0")
