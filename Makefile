@@ -1,4 +1,4 @@
-.PHONY: about ping facts lint requirements
+.PHONY: about ping facts lint requirements sealed-secrets test
 
 # Tips: https://tech.davis-hansson.com/p/make
 SHELL := bash
@@ -11,9 +11,15 @@ ifeq ($(origin .RECIPEPREFIX), undefined)
 endif
 .RECIPEPREFIX = >
 
-PLAY_CMD=ansible-playbook
+# umask: ansible.log and other files written here are for this user only. Every
+# Ansible command needs it, because the first one to run creates the log.
+PRIVATE=umask 077 &&
+PLAY_CMD=$(PRIVATE) ansible-playbook
 # Restrict cluster-upgrade to one node: make cluster-upgrade LIMIT=<inventory host>
 LIMIT ?=
+# Install Sealed Secrets without a key backup: make sealed-secrets NEW_KEYS=true
+NEW_KEYS ?=
+SERVICES_ARGS=$(if $(filter true,$(NEW_KEYS)), -e service_sealed_secrets_allow_new_key=true)
 
 # Load the env settings so they can be read into the Ansible config
 -include ./.env
@@ -23,6 +29,9 @@ LIMIT ?=
 ############################
 
 default: host-bootstrap cluster-install cluster-bootstrap lab-bootstrap
+# The kubeconfig in .env belongs to the real cluster
+dev: export K8S_AUTH_KUBECONFIG = $(CURDIR)/src/kubeconfig.yaml
+dev: export KUBECONFIG = $(CURDIR)/src/kubeconfig.yaml
 dev: cluster-install-dev cluster-bootstrap lab-bootstrap
 
 k3s: cluster-install
@@ -34,17 +43,23 @@ about:
 
 ping: about
 > @echo "Ping test as default deploy user"
-> ansible cluster -m ping
+> $(PRIVATE) ansible cluster -m ping
 
 facts: about
 > @echo "Gather facts on cluster"
-> ansible cluster -m setup
+> $(PRIVATE) ansible cluster -m setup
 
 requirements:
 > ansible-galaxy collection install -r requirements.yml --upgrade
 
 lint:
-> ansible-lint
+> $(PRIVATE) ansible-lint
+
+test:
+> python3 test_renovate_comments.py
+> python3 src/roles/k3s_install/test_sync_etcd_snapshots.py
+> python3 src/roles/k3s_upgrade/test_upgrade_gate.py
+> uv run --script src/roles/test_secret_output.py
 
 ############################
 
@@ -68,7 +83,11 @@ cilium-upgrade: about lint
 
 cluster-bootstrap: about lint
 > @echo "Configuring Kubernetes cluster-wide services"
-> $(PLAY_CMD) src/02-playbook-services.yml
+> $(PLAY_CMD) src/02-playbook-services.yml$(SERVICES_ARGS)
+
+sealed-secrets: about lint
+> @echo "Install Sealed Secrets, restore missing sealing keys and back them all up"
+> $(PLAY_CMD) src/02-playbook-services.yml --tags secrets$(SERVICES_ARGS)
 
 lab-bootstrap: about lint
 > @echo "Start the lab Kubernetes cluster-wide services"

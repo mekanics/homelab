@@ -1,4 +1,9 @@
-# https://github.com/bitnami-labs/sealed-secrets/blob/main/helm/sealed-secrets/values.yaml
+# https://github.com/bitnami/sealed-secrets/blob/main/helm/sealed-secrets/values.yaml
+
+# Off, in quotes. The default is a new sealing key every 30 days, and a backup
+# made before that cannot decrypt what is sealed after it. With renewal on, run
+# `make sealed-secrets` after every new key.
+keyrenewperiod: "0"
 
 serviceMonitor:
   # Enables ServiceMonitor creation for the Prometheus Operator

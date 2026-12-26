@@ -21,7 +21,7 @@ export KUBECONFIG=~/.kube/kubeconfig-homelab.yaml
 Check these settings in `.env`, which `make` loads:
 
 - `DEPLOY_SSH_KEY_FILE`: the SSH key for the nodes.
-- `ANSIBLE_INVENTORY=src/inventory.yml`: the inventory. The value in `.env.example` points to a file that does not exist. With it, Ansible prints `No inventory was parsed`, matches no hosts and exits 0, so a run that did nothing looks like a success.
+- `ANSIBLE_INVENTORY=src/inventory.yml`: the inventory. If it points to a file that does not exist, Ansible prints `No inventory was parsed`, matches no hosts and exits 0, so a run that did nothing looks like a success.
 - `K8S_AUTH_KUBECONFIG`: set this to the absolute path of the same homelab kubeconfig as `KUBECONFIG`. Otherwise the Ansible Cilium play can target a different cluster from the pre-flight check.
 
 ## Rules

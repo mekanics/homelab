@@ -1,78 +1,33 @@
-- name: Add Bitnami Sealed Secrets repo
-  kubernetes.core.helm_repository:
-    state: present
-    name: sealed-secrets
-    repo_url: https://bitnami-labs.github.io/sealed-secrets
+---
+# Order matters. A controller that starts and finds no key creates a new one, so
+# the backup is restored before the install. The keys are secrets: every task
+# that handles them has no_log. To debug a hidden failure, remove no_log locally,
+# not in a commit.
+
+- name: Restore the sealing keys the cluster does not have
+  ansible.builtin.import_tasks: restore.yml
   tags:
     - secrets
 
-- name: Deploy Sealed Secrets Controller to cluster
-  kubernetes.core.helm:
-    update_repo_cache: true
-    state: present
-    name: sealed-secrets-controller
-    chart_ref: sealed-secrets/sealed-secrets
-    release_namespace: kube-system
-    create_namespace: true
-    release_values: "{{ lookup('file', '{{ role_path }}/files/values.yml') | from_yaml }}"
-    wait: true
+# Before the install, so that a failed install leaves a complete backup.
+- name: Back up the sealing keys in the cluster
+  ansible.builtin.import_tasks: backup.yml
+  when: >-
+    service_sealed_secrets_present.resources | length > 0
+    or (service_sealed_secrets_backup_keys | length > 0 and not ansible_check_mode)
   tags:
     - secrets
 
-- name: Check for the master key
-  stat:
-    path: '{{ role_path }}/files/master.key'
-  register: masterkey
-  tags:
-    - secrets
-  # Note: Master key restoration is used for disaster recovery.
-  # When a master.key exists, it contains backed-up encryption keys.
-  # The controller will use the most recent key based on CertNotBefore ordering.
-
-- name: Restore Master key (strip immutable fields and apply)
-  shell: |
-    # Strip immutable fields from master key YAML and apply
-    # This creates/updates the sealed-secrets-key secret in kube-system
-    # Multiple keys can exist; the controller uses the most recent one
-    sed -e 's/  uid: .*$//' \
-        -e 's/  resourceVersion: .*$//' \
-        -e 's/  creationTimestamp: .*$//' \
-        -e 's/  selfLink: .*$//' \
-        {{ role_path }}/files/master.key | kubectl apply -f -
-  when: masterkey.stat.exists
+- name: Install the controller
+  ansible.builtin.import_tasks: install.yml
   tags:
     - secrets
 
-- name: Restart Sealed Secrets Controller (required for master key to be loaded)
-  shell: |
-    # Wait a moment for the key to be applied, then restart the controller
-    sleep 5
-    kubectl delete pod -n kube-system -l app.kubernetes.io/name=sealed-secrets
-  when: masterkey.stat.exists
-  tags:
-    - secrets
-
-- name: Wait for Sealed Secrets Controller to be ready after restart
-  shell: kubectl wait --for=condition=ready pod -n kube-system -l app.kubernetes.io/name=sealed-secrets --timeout=60s
-  when: masterkey.stat.exists
-  tags:
-    - secrets
-
-- name: Verify master key restoration by checking controller logs
-  shell: |
-    # Check if controller picked up the restored key by looking for key loading messages
-    kubectl logs -n kube-system -l app.kubernetes.io/name=sealed-secrets --tail=50 | grep -i "key\|secret" | tail -5
-  when: masterkey.stat.exists
-  register: key_verification
-  changed_when: false
-  tags:
-    - secrets
-
-- name: Backup Master key to master.key | You should save it somewhere safe
-  shell: kubectl get secret -n kube-system -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml >{{ role_path }}/files/master.key
-  changed_when: false
-  register: argocd_status
-  run_once: true
-  when: not masterkey.stat.exists
+- name: Back up the first key of a new controller
+  ansible.builtin.import_tasks: backup.yml
+  when:
+    - service_sealed_secrets_present.resources | length == 0
+    - service_sealed_secrets_backup_keys | length == 0
+    - not ansible_check_mode
   tags:
     - secrets

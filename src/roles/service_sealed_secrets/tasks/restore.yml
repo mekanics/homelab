@@ -1,0 +1,93 @@
+---
+- name: Look for a sealing key backup
+  ansible.builtin.stat:
+    path: '{{ service_sealed_secrets_keys_file }}'
+  register: service_sealed_secrets_backup_stat
+
+- name: Load the sealing key backup
+  block:
+    - name: Read the sealing keys from the backup
+      ansible.builtin.set_fact:
+        service_sealed_secrets_backup_keys: >-
+          {{ (lookup('file', service_sealed_secrets_keys_file) | from_yaml)['items']
+             if service_sealed_secrets_backup_stat.stat.exists else [] }}
+      no_log: true
+
+    - name: Check that the backup holds sealing keys
+      ansible.builtin.assert:
+        that: service_sealed_secrets_backup_keys | length > 0
+      when: service_sealed_secrets_backup_stat.stat.exists
+      no_log: true
+
+    - name: Check every sealing key in the backup
+      ansible.builtin.assert:
+        that:
+          - item.type == 'kubernetes.io/tls'
+          - item.metadata.name | length > 0
+          - item.metadata.namespace == service_sealed_secrets_namespace
+          - "'sealedsecrets.bitnami.com/sealed-secrets-key' in item.metadata.labels"
+          - item.data['tls.crt'] | b64decode is search('-----END CERTIFICATE-----\\s*$')
+          - item.data['tls.key'] | b64decode is search('-----END [A-Z ]*PRIVATE KEY-----\\s*$')
+      loop: '{{ service_sealed_secrets_backup_keys }}'
+      no_log: true
+  rescue:
+    # Going on would overwrite what may be the only copy of the keys.
+    - name: Stop because the backup is not usable
+      ansible.builtin.fail:
+        msg: >-
+          {{ service_sealed_secrets_keys_file }} is not a sealing key backup.
+          Nothing was changed. Repair the file, or move it away to start a new one.
+
+- name: Read the sealing keys in the cluster
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: '{{ service_sealed_secrets_namespace }}'
+    label_selectors:
+      - sealedsecrets.bitnami.com/sealed-secrets-key
+  register: service_sealed_secrets_present
+  no_log: true
+
+- name: Compare the cluster with the backup
+  block:
+    - name: Check that keys with the same name are the same key
+      ansible.builtin.assert:
+        that: item.data == (service_sealed_secrets_same_name | first | default(item)).data
+      vars:
+        service_sealed_secrets_same_name: >-
+          {{ service_sealed_secrets_backup_keys | selectattr('metadata.name', 'eq', item.metadata.name) | list }}
+      loop: '{{ service_sealed_secrets_present.resources }}'
+      no_log: true
+  rescue:
+    - name: Stop because a key would be lost
+      ansible.builtin.fail:
+        msg: >-
+          A sealing key in the cluster has the same name as one in
+          {{ service_sealed_secrets_keys_file }}, but is a different key. Nothing was changed.
+          Check that this is the right cluster and the right backup.
+
+# In a rebuild, this is a forgotten backup. The new key would decrypt nothing.
+- name: Stop because there is no key at all
+  ansible.builtin.fail:
+    msg: >-
+      The cluster has no sealing key and {{ service_sealed_secrets_keys_file }} does not exist.
+      Put the backup there to be able to decrypt the SealedSecrets in git. For a
+      new installation without a backup, add NEW_KEYS=true to the make command.
+  when:
+    - service_sealed_secrets_backup_keys | length == 0
+    - service_sealed_secrets_present.resources | length == 0
+    - not service_sealed_secrets_allow_new_key | bool
+
+# The template also drops fields such as resourceVersion, which a backup made
+# with kubectl has and the API server refuses.
+- name: Restore the missing sealing keys
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ (lookup('template', 'sealing-keys.yaml.j2') | from_yaml)['items'] }}"
+  vars:
+    service_sealed_secrets_listed_keys: >-
+      {{ service_sealed_secrets_backup_keys
+         | rejectattr('metadata.name', 'in', service_sealed_secrets_present.resources | map(attribute='metadata.name') | list)
+         | list }}
+  when: service_sealed_secrets_listed_keys | length > 0
+  no_log: true

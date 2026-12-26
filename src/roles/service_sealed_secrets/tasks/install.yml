@@ -1,0 +1,33 @@
+---
+- name: Read the sealing keys the controller will start with
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: '{{ service_sealed_secrets_namespace }}'
+    label_selectors:
+      - sealedsecrets.bitnami.com/sealed-secrets-key
+  register: service_sealed_secrets_installed
+  no_log: true
+
+# The controller reads its keys only when it starts. A restored key gets a new
+# uid, so the fingerprint changes and Helm restarts the controller, also when the
+# run that restored the key failed before the install.
+- name: Fingerprint the sealing keys
+  ansible.builtin.set_fact:
+    service_sealed_secrets_fingerprint: >-
+      {{ service_sealed_secrets_installed.resources | map(attribute='metadata.uid') | sort | join(' ') | hash('sha256') }}
+  no_log: true
+
+- name: Deploy the Sealed Secrets controller
+  kubernetes.core.helm:
+    name: sealed-secrets-controller
+    chart_ref: sealed-secrets
+    chart_repo_url: '{{ service_sealed_secrets_repo_url }}'
+    chart_version: '{{ service_sealed_secrets_chart_version }}'
+    release_namespace: '{{ service_sealed_secrets_namespace }}'
+    values: "{{ lookup('file', role_path ~ '/files/values.yml') | from_yaml | combine(service_sealed_secrets_key_values) }}"
+    wait: true
+  vars:
+    service_sealed_secrets_key_values:
+      podAnnotations:
+        homelab.io/sealing-keys: '{{ service_sealed_secrets_fingerprint }}'

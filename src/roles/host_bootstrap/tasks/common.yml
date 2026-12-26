@@ -59,9 +59,7 @@
     type: ed25519
     # Check local context $USER's homedir
     path: '{{ deploy_account.sshKey }}'
-    # owner: '{{ deploy_account.user }}'
-    # group: '{{ deploy_account.group }}'
-    mode: '0644'
+    mode: '0600'
     regenerate: never
     comment: Ansible deployment key
   when: not stat_ssh.stat.exists

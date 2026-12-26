@@ -331,9 +331,17 @@ Gather and display facts about inventory hosts.
 
 Run Ansible Lint against the playbooks.
 
+### `make test`
+
+Run the test scripts. They use fake data and never contact the cluster. Needs `uv`.
+
 ### `make host-bootstrap`
 
 Initializes the remote hosts that comprise the cluster.
+
+### `make sealed-secrets`
+
+Install the Sealed Secrets controller, restore sealing keys the cluster does not have and back up all of them. See the [role README](src/roles/service_sealed_secrets/README.md) for how to check the backup and rebuild from it.
 
 ### `make cluster-upgrade LIMIT=<host>`
 

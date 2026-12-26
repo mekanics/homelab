@@ -34,8 +34,10 @@
     port: 6443
     timeout: 60
 
+# The kubeconfig is a secret: without no_log the diff puts it in ansible.log.
 - name: Rewrite kubeconfig to use API server VIP
   ansible.builtin.copy:
     content: "{{ lookup('file', playbook_dir + '/kubeconfig.yaml') | replace(hostvars[groups['servers'][0]]['ansible_host'], apiserver_vip) }}"
     dest: '{{ playbook_dir }}/kubeconfig.yaml'
     mode: '0600'
+  no_log: true
