@@ -18,29 +18,43 @@ Run everything from the Mac, in the root of this repository, unless a step says 
 export KUBECONFIG=~/.kube/kubeconfig-homelab.yaml
 ```
 
-Ansible reads two settings from `.env`, which `make` loads:
+Check these settings in `.env`, which `make` loads:
 
 - `DEPLOY_SSH_KEY_FILE`: the SSH key for the nodes.
 - `ANSIBLE_INVENTORY=src/inventory.yml`: the inventory. The value in `.env.example` points to a file that does not exist. With it, Ansible prints `No inventory was parsed`, matches no hosts and exits 0, so a run that did nothing looks like a success.
+- `K8S_AUTH_KUBECONFIG`: set this to the absolute path of the same homelab kubeconfig as `KUBECONFIG`. Otherwise the Ansible Cilium play can target a different cluster from the pre-flight check.
 
 ## Rules
 
 - Move k3s one minor at a time.
 - Keep k3s below 1.36 until ingress-nginx is replaced. Its last release supports Kubernetes up to 1.35.
 - k3s 1.37 additionally needs a Cilium release that supports it. It also moves etcd from 3.6 to 3.7.
-- Upgrade Cilium before k3s. Cilium 1.19 supports Kubernetes 1.32–1.35. Cilium 1.20 supports 1.33–1.36.
+- Upgrade Cilium before the k3s **minor** hop. Cilium 1.19 supports Kubernetes 1.32–1.35. Keep Cilium below 1.20 until the k3s 1.36 hop.
 - Move Cilium one minor at a time too.
 - Never combine a k3s hop with a Longhorn or Cilium upgrade.
 - Leave at least 48 hours between hops.
 
 The version bump itself is a Renovate pull request. It changes `src/inventory.yml` for k3s and `src/roles/k3s_cilium/defaults/main.yml` for Cilium. Merging it changes nothing on the cluster until the playbook runs.
 
+For this upgrade, merge and apply **one bump at a time**, in this order:
+
+1. [Rehearse the k3s procedure](#before-each-k3s-hop) on the current minor: `v1.34.1+k3s1` → `v1.34.13+k3s1` on all three nodes.
+2. [Upgrade Cilium](#the-cilium-hop) from `1.18.3` to `1.19.12`. Leave `upgradeCompatibility` at `1.18`.
+3. [Repeat the k3s procedure](#before-each-k3s-hop) for `v1.35.12+k3s1`.
+
 ## Prerequisites
 
-- [ ] The k3s server token is saved off the nodes. A snapshot cannot be restored onto a rebuilt node without it. It is in the macOS login Keychain. This command prints it:
+- [ ] The k3s server token is saved off the nodes. A snapshot cannot be restored onto a rebuilt node without it. Check that the macOS login Keychain has the entry without printing the token:
 
   ```sh
-  security find-generic-password -s homelab-k3s-server-token -w
+  security find-generic-password -s homelab-k3s-server-token
+  ```
+
+- [ ] After Argo CD syncs the preparation changes, confirm `postgres-cluster-primary`, `influx-influxdb2` and `influx-telegraf` are gone. Preflight on the canary alone cannot detect budgets that block the other nodes.
+
+  ```sh
+  kubectl -n postgres get pdb
+  kubectl -n influx get pdb
   ```
 
 - [ ] Snapshot shipping works on all three servers. Run this on each node. It must show an NFS mount:
@@ -58,7 +72,7 @@ The version bump itself is a Renovate pull request. It changes `src/inventory.ym
 
 ## Before each k3s hop
 
-- [ ] All nodes are Ready, all Argo CD applications are Synced and Healthy, and all Longhorn volumes are healthy:
+- [ ] All three nodes are Ready and schedulable, all Argo CD applications are Synced and Healthy, and all **attached** Longhorn volumes are healthy. Detached volumes can report `unknown`:
 
   ```sh
   kubectl get nodes
@@ -66,10 +80,11 @@ The version bump itself is a Renovate pull request. It changes `src/inventory.ym
   kubectl -n longhorn-system get volumes.longhorn.io
   ```
 
-- [ ] A fresh Postgres dump exists. Write the version without the `+`, which is not allowed in a job name:
+- [ ] A fresh Postgres dump exists. Replace `+` with `-` in the target version. Creating the job only starts the backup; do not drain until the new job shows `Complete`:
 
   ```sh
   kubectl -n postgres create job --from=cronjob/postgres-backup pre-k3s-<version>
+  kubectl -n postgres get job pre-k3s-<version>
   ```
 
 - [ ] The 8 GB nodes have room. Draining `pi-homelab-master-2.local` moves its pods onto them. If either has less than 2 GB free, scale the media-srv workloads down for the window.
@@ -92,7 +107,7 @@ The version bump itself is a Renovate pull request. It changes `src/inventory.ym
 
 ## The k3s hop
 
-Merge the Renovate pull request and pull `main`. Then upgrade one node at a time, in this order. The lightest node goes first as the canary, the largest goes last. Start the next node only when the previous command has succeeded.
+Merge the Renovate pull request and pull `main`. Check `k3s_version` in `src/inventory.yml` against the intended hop. Run the commands **one at a time**. The lightest node goes first as the canary, the largest goes last. Before continuing, check that the command succeeded and `kubectl get nodes` shows the upgraded node Ready, schedulable and on the target version.
 
 ```sh
 make cluster-upgrade LIMIT=pi-homelab.local
@@ -110,17 +125,17 @@ The role does this on each node, in this order:
 | Install the binary, restart k3s | — |
 | Wait until the node reports the new version and its DaemonSet pods are Ready | Node stays cordoned. Quorum holds with two of three |
 | Uncordon | — |
-| Wait until every attached Longhorn volume is healthy (up to 20 minutes) | Node is fine. Do not start the next node until volumes are healthy |
+| Wait until every attached Longhorn volume is healthy (80 retries, 15 seconds apart) | Node is uncordoned. Do not start the next node until attached volumes are healthy |
 
-`<version>` is the target version with `-` in place of `+`, for example `pre-v1.34.1-k3s1`. k3s adds the node name and a timestamp to the file name.
+The snapshot prefix uses the target version with `-` in place of `+`, for example `pre-v1.34.13-k3s1`. k3s adds the node name and a timestamp to the file name.
 
 The preflight gate ignores disruption budgets in the `longhorn-system` namespace, because Longhorn removes its own when a node is cordoned. A budget there with 0 allowed evictions does not block the preflight.
 
 ### If a run stops
 
-The role skips a node once its installed k3s binary reports the target version. What to do depends on where the run stopped. In every case, the preflight gate of the next node refuses to start while a node is cordoned or a volume is not healthy.
+The role skips a node once its installed k3s binary reports the target version or newer. What to do depends on where the run stopped. The next node's preflight gate blocks while a node is cordoned or an attached volume is unhealthy.
 
-**At the snapshot, the preflight gate or the drain.** The node is untouched. After a failed drain it is uncordoned again. Fix what blocked, then run the same command again. It starts that node from the beginning. The one exception is a run that was cut off during the drain, by Ctrl-C or a lost SSH connection: the role could not uncordon the node. Run `kubectl uncordon <node>` first.
+**At the snapshot, the preflight gate or the drain.** The binary is unchanged. A failed drain may already have evicted pods. The role attempts to uncordon the node; if the rescue failed or the run was interrupted, check `kubectl get nodes` and run `kubectl uncordon <node>` if needed. Fix the blocker and run the same command again.
 
 **After the drain, but before the uncordon.** This covers the install, the restart and the wait for the new version. The node stays cordoned and k3s may not have been restarted. Once the new binary is installed, a re-run skips this node and does not repeat the remaining checks. Finish it by hand:
 
@@ -180,13 +195,14 @@ kubectl -n longhorn-system get volumes.longhorn.io
 
 ## After each k3s hop
 
-- [ ] The new version shows three times:
+- [ ] All three nodes are Ready on the new version and the API server's readiness checks pass:
 
   ```sh
   kubectl get nodes
+  kubectl get --raw '/readyz?verbose'
   ```
 
-- [ ] All Argo CD applications are Synced and Healthy, and all volumes are healthy:
+- [ ] Restore any media-srv workloads scaled down for the window. Check that all Argo CD applications are Synced and Healthy and all attached volumes are healthy:
 
   ```sh
   kubectl -n argocd get applications
@@ -345,10 +361,17 @@ The steps:
    make cilium-upgrade
    ```
 
-5. Verify. The first command prints `OK`. The second reaches the API on its VIP and prints `ok`. The third prints `200` for an ingress host.
+5. Wait for the Cilium DaemonSet to show three Ready, up-to-date and available agents. Check there is one agent pod on each node:
 
    ```sh
-   kubectl -n kube-system exec ds/cilium -- cilium-dbg status --brief
+   kubectl -n kube-system get daemonset cilium
+   kubectl -n kube-system get pods -l k8s-app=cilium -o wide
+   ```
+
+6. Run the first command **once per agent pod** from step 5. All three must report `OK`. Then check the API VIP returns `ok` and an ingress host returns `200`.
+
+   ```sh
+   kubectl -n kube-system exec <agent-pod> -c cilium-agent -- cilium-dbg status --brief
    kubectl --server=https://192.168.10.110:6443 get --raw /readyz
    curl -sS -o /dev/null -w '%{http_code}\n' https://<ingress host>
    ```
