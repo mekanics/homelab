@@ -15,11 +15,10 @@
 # Job again if the claim is ever recreated. Delete the finished Job first:
 # `kubectl apply` on a completed Job with the same spec starts nothing.
 #
-# The 0700 does not last. The pod still sets fsGroup 1000 (chart default,
-# with OnRootMismatch from values.yaml), so kubelet walks the volume at the
-# next mount and the root comes back as 2770. OpenClaw narrows it to 0700
-# again at start, which it can only do as the owner. Seen on 2026-12-26
-# with 2026.12.20: 2770 right after mount, 700 once init-doctor had run.
+# The pod set fsGroup 1000 until chart 0.7.0. While it did, kubelet walked
+# the volume at every mount and the root came back as 2770; OpenClaw narrowed
+# it to 0700 again at start, which it could only do as the owner. The pod no
+# longer sets fsGroup (values.yaml), so the 0700 from this Job now lasts.
 #
 # This alone does not make the recovery copy work. As of 2026.12.20 doctor
 # also refuses /home/node, which the image leaves owned by uid 1000:
