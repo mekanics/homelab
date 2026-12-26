@@ -20,7 +20,7 @@ import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 LONGHORN_NAMESPACE = "longhorn-system"
 FINISHED_PHASES = ("Succeeded", "Failed")
@@ -35,7 +35,7 @@ class NoAnswer(Exception):
 
 
 class Malformed(Exception):
-    """An object lacks a field the gate decides on."""
+    """An object lacks a field the gate decides on, or holds nonsense in it."""
 
 
 def kubectl(*args: str) -> str:
@@ -78,10 +78,10 @@ def kubectl_list(validate: Callable[[dict], None], *args: str) -> dict:
 
 
 def field(item: object, path: str, kind: type, *, optional: bool = False, within: str = ""):
-    """The value at a dotted path, which must be a `kind`.
+    """The value at a dotted path, which must be of type `kind`.
 
-    An absent, null or empty-string value is Malformed, or the empty `kind` if
-    the field is optional. `within` is where the item itself sits, for messages.
+    An absent or null value is Malformed, or the empty `kind` if the field is
+    optional. `within` is where the item itself sits, for messages.
     """
     value = item
     for key in path.split("."):
@@ -90,13 +90,19 @@ def field(item: object, path: str, kind: type, *, optional: bool = False, within
         if not isinstance(value, dict):
             raise Malformed(f"{within}{path} cannot be read")
         value = value.get(key)
-    if value is None or value == "":
-        if optional:
-            return kind()
+    if value is None and optional:
+        return kind()
+    if value is None or (value == "" and kind is str):
         raise Malformed(f"{within}{path} is missing")
-    if not isinstance(value, kind):
-        raise Malformed(f"{within}{path} is not a {kind.__name__}")
+    # Not isinstance: a bool is an int to Python.
+    if type(value) is not kind:
+        raise Malformed(f"{within}{path} is not of type {kind.__name__}")
     return value
+
+
+def require_strings(values: Iterable[object], path: str) -> None:
+    if not all(isinstance(value, str) for value in values):
+        raise Malformed(f"{path} has a value that is not a string")
 
 
 def describe(item: object) -> str:
@@ -122,7 +128,9 @@ def validate_node(node: dict) -> None:
 def validate_pod(pod: dict) -> None:
     for path in ("metadata.name", "metadata.namespace", "spec.nodeName", "status.phase"):
         field(pod, path, str)
-    field(pod, "metadata.labels", dict, optional=True)
+    require_strings(
+        field(pod, "metadata.labels", dict, optional=True).values(), "metadata.labels"
+    )
     for owner in field(pod, "metadata.ownerReferences", list, optional=True):
         field(owner, "kind", str, within="metadata.ownerReferences[].")
     # Only these are checked for readiness. A finished pod may have no conditions.
@@ -134,18 +142,25 @@ def validate_budget(pdb: dict) -> None:
     field(pdb, "metadata.name", str)
     field(pdb, "metadata.namespace", str)
     field(pdb, "status.disruptionsAllowed", int, optional=True)
-    selector = field(pdb, "spec.selector", dict)
-    field(selector, "matchLabels", dict, optional=True, within="spec.selector.")
-    for expression in field(
-        selector, "matchExpressions", list, optional=True, within="spec.selector."
-    ):
-        within = "spec.selector.matchExpressions[]."
-        field(expression, "key", str, within=within)
-        operator = field(expression, "operator", str, within=within)
-        if operator not in SELECTOR_OPERATORS:
-            raise Malformed(f"unknown label selector operator {operator!r}")
-        if operator in ("In", "NotIn"):
-            field(expression, "values", list, within=within)
+    field(pdb, "spec", dict)
+    field(pdb, "spec.selector", dict, optional=True)
+    match_labels = field(pdb, "spec.selector.matchLabels", dict, optional=True)
+    require_strings(match_labels.values(), "spec.selector.matchLabels")
+    for expression in field(pdb, "spec.selector.matchExpressions", list, optional=True):
+        validate_expression(expression, "spec.selector.matchExpressions[].")
+
+
+def validate_expression(expression: dict, within: str) -> None:
+    field(expression, "key", str, within=within)
+    operator = field(expression, "operator", str, within=within)
+    if operator not in SELECTOR_OPERATORS:
+        raise Malformed(f"unknown label selector operator {operator!r}")
+    values = field(expression, "values", list, optional=True, within=within)
+    require_strings(values, f"{within}values")
+    if operator in ("In", "NotIn") and not values:
+        raise Malformed(f"{within}values is empty for {operator}")
+    if operator in ("Exists", "DoesNotExist") and values:
+        raise Malformed(f"{within}values is not empty for {operator}")
 
 
 def validate_volume(volume: dict) -> None:
@@ -214,8 +229,10 @@ def expression_matches(expression: dict, labels: dict) -> bool:
     return key not in labels
 
 
-def selector_matches(selector: dict, labels: dict) -> bool:
-    """Whether the selector matches; an empty one matches everything."""
+def selector_matches(selector: dict | None, labels: dict) -> bool:
+    """Whether the selector matches; none matches nothing, an empty one everything."""
+    if selector is None:
+        return False
     match_labels = field(selector, "matchLabels", dict, optional=True)
     expressions = field(selector, "matchExpressions", list, optional=True)
     return all(labels.get(key) == value for key, value in match_labels.items()) and all(
@@ -247,7 +264,7 @@ def blocking_budgets(pdbs: dict, pods: dict, node: str) -> list[str]:
             continue
         for pod in running_pods(pods, node):
             if pod["metadata"]["namespace"] == namespace and selector_matches(
-                pdb["spec"]["selector"], field(pod, "metadata.labels", dict, optional=True)
+                pdb["spec"].get("selector"), field(pod, "metadata.labels", dict, optional=True)
             ):
                 problems.append(
                     f"{qualified_name(pdb)} allows no disruption of {qualified_name(pod)}"
