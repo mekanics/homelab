@@ -31,7 +31,9 @@ def _version(binary: str) -> str:
     except OSError as exc:  # e.g. built for another platform
         raise SystemExit(f"{unreadable}{exc}") from None
     version = result.stdout.strip()
-    readable = re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?", version)
+    readable = re.fullmatch(
+        r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?", version
+    )
     if result.returncode != 0 or not readable:
         raise SystemExit(f"{unreadable}{(result.stdout + result.stderr).strip()}")
     return version.removeprefix("v").split("+")[0]
