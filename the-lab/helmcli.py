@@ -43,11 +43,15 @@ def _version(binary: str) -> str:
 
 
 def _resolve(name: str) -> str:
-    """Return the absolute path of a Helm binary, looked up as a shell would."""
+    """Return an absolute path to the file the system would run for a name.
+
+    The path is never normalised as text: after a symlink, collapsing `..`
+    can name another file.
+    """
     path = shutil.which(name)
     if path is None:
         raise SystemExit(f"Helm not found ({name}). {INSTALL_HINT}")
-    return os.path.abspath(path)
+    return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
 
 
 def helm(args: list[str], **run_kwargs) -> subprocess.CompletedProcess[str]:
