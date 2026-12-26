@@ -25,12 +25,17 @@ from collections.abc import Callable
 LONGHORN_NAMESPACE = "longhorn-system"
 FINISHED_PHASES = ("Succeeded", "Failed")
 KUBECTL_TIMEOUT_SECONDS = 60
+SELECTOR_OPERATORS = ("In", "NotIn", "Exists", "DoesNotExist")
 
 Check = tuple[str, Callable[[], list[str]]]
 
 
 class NoAnswer(Exception):
     """A kubectl call failed or returned something the gate cannot read."""
+
+
+class Malformed(Exception):
+    """An object lacks a field the gate decides on."""
 
 
 def kubectl(*args: str) -> str:
@@ -52,7 +57,8 @@ def kubectl(*args: str) -> str:
     return result.stdout
 
 
-def kubectl_list(*args: str) -> dict:
+def kubectl_list(validate: Callable[[dict], None], *args: str) -> dict:
+    """The parsed list, once `validate` has accepted every item in it."""
     args = (*args, "-o", "json")
     output = kubectl(*args)
     try:
@@ -61,31 +67,126 @@ def kubectl_list(*args: str) -> dict:
         raise NoAnswer(f"kubectl {shlex.join(args)}: output is not JSON: {error}") from error
     if not isinstance(document, dict) or not isinstance(document.get("items"), list):
         raise NoAnswer(f"kubectl {shlex.join(args)}: output is not a list of objects")
+    for index, item in enumerate(document["items"]):
+        try:
+            validate(item)
+        except Malformed as error:
+            raise NoAnswer(
+                f"kubectl {shlex.join(args)}: item {index} ({describe(item)}): {error}"
+            ) from error
     return document
 
 
+def field(item: object, path: str, kind: type, *, optional: bool = False, within: str = ""):
+    """The value at a dotted path, which must be a `kind`.
+
+    An absent, null or empty-string value is Malformed, or the empty `kind` if
+    the field is optional. `within` is where the item itself sits, for messages.
+    """
+    value = item
+    for key in path.split("."):
+        if value is None:
+            break
+        if not isinstance(value, dict):
+            raise Malformed(f"{within}{path} cannot be read")
+        value = value.get(key)
+    if value is None or value == "":
+        if optional:
+            return kind()
+        raise Malformed(f"{within}{path} is missing")
+    if not isinstance(value, kind):
+        raise Malformed(f"{within}{path} is not a {kind.__name__}")
+    return value
+
+
+def describe(item: object) -> str:
+    try:
+        return field(item, "metadata.name", str)
+    except Malformed:
+        return "unnamed"
+
+
+def validate_conditions(item: dict) -> None:
+    for condition in field(item, "status.conditions", list):
+        field(condition, "type", str, within="status.conditions[].")
+        field(condition, "status", str, within="status.conditions[].")
+
+
+def validate_node(node: dict) -> None:
+    field(node, "metadata.name", str)
+    field(node, "status.nodeInfo.kubeletVersion", str)
+    field(node, "spec.unschedulable", bool, optional=True)
+    validate_conditions(node)
+
+
+def validate_pod(pod: dict) -> None:
+    for path in ("metadata.name", "metadata.namespace", "spec.nodeName", "status.phase"):
+        field(pod, path, str)
+    field(pod, "metadata.labels", dict, optional=True)
+    for owner in field(pod, "metadata.ownerReferences", list, optional=True):
+        field(owner, "kind", str, within="metadata.ownerReferences[].")
+    # Only these are checked for readiness. A finished pod may have no conditions.
+    if is_daemon(pod) and not is_finished(pod):
+        validate_conditions(pod)
+
+
+def validate_budget(pdb: dict) -> None:
+    field(pdb, "metadata.name", str)
+    field(pdb, "metadata.namespace", str)
+    field(pdb, "status.disruptionsAllowed", int, optional=True)
+    selector = field(pdb, "spec.selector", dict)
+    field(selector, "matchLabels", dict, optional=True, within="spec.selector.")
+    for expression in field(
+        selector, "matchExpressions", list, optional=True, within="spec.selector."
+    ):
+        within = "spec.selector.matchExpressions[]."
+        field(expression, "key", str, within=within)
+        operator = field(expression, "operator", str, within=within)
+        if operator not in SELECTOR_OPERATORS:
+            raise Malformed(f"unknown label selector operator {operator!r}")
+        if operator in ("In", "NotIn"):
+            field(expression, "values", list, within=within)
+
+
+def validate_volume(volume: dict) -> None:
+    field(volume, "metadata.name", str)
+    if field(volume, "status.state", str) == "attached":
+        field(volume, "status.robustness", str)
+
+
 def get_nodes() -> dict:
-    return kubectl_list("get", "nodes")
+    return kubectl_list(validate_node, "get", "nodes")
 
 
 def get_pods(node: str) -> dict:
     return kubectl_list(
-        "get", "pods", "--all-namespaces", "--field-selector", f"spec.nodeName={node}"
+        validate_pod, "get", "pods", "--all-namespaces", "--field-selector", f"spec.nodeName={node}"
     )
 
 
 def is_ready(item: dict) -> bool:
     """Whether a node or a pod reports the Ready condition as True."""
-    conditions = item.get("status", {}).get("conditions") or []
-    return any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+    return any(
+        condition["type"] == "Ready" and condition["status"] == "True"
+        for condition in field(item, "status.conditions", list)
+    )
+
+
+def is_finished(pod: dict) -> bool:
+    return pod["status"]["phase"] in FINISHED_PHASES
+
+
+def is_daemon(pod: dict) -> bool:
+    owners = field(pod, "metadata.ownerReferences", list, optional=True)
+    return any(owner["kind"] == "DaemonSet" for owner in owners)
 
 
 def find_node(nodes: dict, name: str) -> dict | None:
     return next((node for node in nodes["items"] if node["metadata"]["name"] == name), None)
 
 
-def kubelet_version(node: dict) -> str | None:
-    return node.get("status", {}).get("nodeInfo", {}).get("kubeletVersion")
+def kubelet_version(node: dict) -> str:
+    return node["status"]["nodeInfo"]["kubeletVersion"]
 
 
 def qualified_name(item: dict) -> str:
@@ -97,32 +198,26 @@ def running_pods(pods: dict, node: str) -> list[dict]:
     return [
         pod
         for pod in pods["items"]
-        if pod["spec"].get("nodeName") == node
-        and pod.get("status", {}).get("phase") not in FINISHED_PHASES
+        if pod["spec"]["nodeName"] == node and not is_finished(pod)
     ]
 
 
 def expression_matches(expression: dict, labels: dict) -> bool:
     key, operator = expression["key"], expression["operator"]
-    values = expression.get("values") or []
     if operator == "In":
-        return key in labels and labels[key] in values
+        return key in labels and labels[key] in expression["values"]
     if operator == "NotIn":
         # As in Kubernetes, a pod without the label matches.
-        return key not in labels or labels[key] not in values
+        return key not in labels or labels[key] not in expression["values"]
     if operator == "Exists":
         return key in labels
-    if operator == "DoesNotExist":
-        return key not in labels
-    raise NoAnswer(f"unknown label selector operator {operator!r}")
+    return key not in labels
 
 
-def selector_matches(selector: dict | None, labels: dict) -> bool:
-    if selector is None:
-        # In policy/v1 a missing selector selects nothing, an empty one everything.
-        return False
-    match_labels = selector.get("matchLabels") or {}
-    expressions = selector.get("matchExpressions") or []
+def selector_matches(selector: dict, labels: dict) -> bool:
+    """Whether the selector matches; an empty one matches everything."""
+    match_labels = field(selector, "matchLabels", dict, optional=True)
+    expressions = field(selector, "matchExpressions", list, optional=True)
     return all(labels.get(key) == value for key, value in match_labels.items()) and all(
         expression_matches(expression, labels) for expression in expressions
     )
@@ -135,7 +230,7 @@ def unready_nodes(nodes: dict) -> list[str]:
         name = node["metadata"]["name"]
         if not is_ready(node):
             problems.append(f"{name} is not Ready")
-        if node.get("spec", {}).get("unschedulable"):
+        if field(node, "spec.unschedulable", bool, optional=True):
             problems.append(f"{name} is cordoned")
     return problems
 
@@ -148,11 +243,11 @@ def blocking_budgets(pdbs: dict, pods: dict, node: str) -> list[str]:
         # Longhorn removes its own budgets when the node is cordoned.
         if namespace == LONGHORN_NAMESPACE:
             continue
-        if pdb.get("status", {}).get("disruptionsAllowed", 0) > 0:
+        if field(pdb, "status.disruptionsAllowed", int, optional=True) > 0:
             continue
         for pod in running_pods(pods, node):
             if pod["metadata"]["namespace"] == namespace and selector_matches(
-                pdb["spec"].get("selector"), pod["metadata"].get("labels") or {}
+                pdb["spec"]["selector"], field(pod, "metadata.labels", dict, optional=True)
             ):
                 problems.append(
                     f"{qualified_name(pdb)} allows no disruption of {qualified_name(pod)}"
@@ -167,9 +262,9 @@ def unhealthy_volumes(volumes: dict) -> list[str]:
     """
     problems = []
     for volume in volumes["items"]:
-        status = volume.get("status", {})
-        if status.get("state") == "attached" and status.get("robustness") != "healthy":
-            problems.append(f"{volume['metadata']['name']} is {status.get('robustness')}")
+        status = volume["status"]
+        if status["state"] == "attached" and status["robustness"] != "healthy":
+            problems.append(f"{volume['metadata']['name']} is {status['robustness']}")
     return problems
 
 
@@ -184,8 +279,7 @@ def unready_daemonset_pods(pods: dict, node: str) -> list[str]:
     return [
         f"{qualified_name(pod)} is not Ready"
         for pod in running_pods(pods, node)
-        if any(o.get("kind") == "DaemonSet" for o in pod["metadata"].get("ownerReferences") or [])
-        and not is_ready(pod)
+        if is_daemon(pod) and not is_ready(pod)
     ]
 
 
@@ -208,12 +302,14 @@ def check_volumes() -> list[str]:
     if not crd.strip():
         return []
     return unhealthy_volumes(
-        kubectl_list("get", "volumes.longhorn.io", "--namespace", LONGHORN_NAMESPACE)
+        kubectl_list(
+            validate_volume, "get", "volumes.longhorn.io", "--namespace", LONGHORN_NAMESPACE
+        )
     )
 
 
 def check_budgets(node: str) -> list[str]:
-    pdbs = kubectl_list("get", "poddisruptionbudgets", "--all-namespaces")
+    pdbs = kubectl_list(validate_budget, "get", "poddisruptionbudgets", "--all-namespaces")
     return blocking_budgets(pdbs, get_pods(node), node)
 
 
