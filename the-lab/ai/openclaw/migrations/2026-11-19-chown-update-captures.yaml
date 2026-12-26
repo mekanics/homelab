@@ -9,11 +9,11 @@
 # then reports
 #   "Pre-repair recovery copy was unavailable: Private SQLite staging root
 #    must be owned by the current user and not writable by other users"
-# and the Gateway cannot chown a foreign-owned mount root.
 #
 # The owner is what must change: doctor refuses a root owned by someone
 # else, and the gateway cannot chown a mount root it does not own. Run this
-# Job again if the claim is ever recreated.
+# Job again if the claim is ever recreated. Delete the finished Job first:
+# `kubectl apply` on a completed Job with the same spec starts nothing.
 #
 # The 0700 does not last. The pod still sets fsGroup 1000 (chart default,
 # with OnRootMismatch from values.yaml), so kubelet walks the volume at the
@@ -72,7 +72,9 @@ spec:
             - |
               echo "--- /captures before ---"
               stat -c '%a %u:%g %n' /captures
-              ls -lan /captures
+              # Once the root is 1024's and has no "other" bits, uid 0 cannot
+              # list it without DAC_READ_SEARCH. A rerun must not die here.
+              ls -lan /captures || echo "listing skipped: uid 0 cannot read this root"
 
               # Root of the mount only; contents are doctor's to manage.
               chown 1024 /captures
