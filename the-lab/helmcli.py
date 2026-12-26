@@ -75,11 +75,11 @@ def helm(
     never a shell command, so env= and cwd= cannot make another binary run.
     args is a list or tuple of strings. run_kwargs are limited to RUN_KWARGS and
     go to subprocess.run unchanged. Anything else raises SystemExit before
-    anything is run.
+    anything is run: first for a keyword argument, by name, then for args.
     """
-    if "executable" in run_kwargs:
-        raise SystemExit("helm() picks the binary itself; do not pass executable=.")
     refused = sorted(run_kwargs.keys() - set(RUN_KWARGS))
+    if refused and refused[0] == "executable":
+        raise SystemExit("helm() picks the binary itself; do not pass executable=.")
     if refused:
         raise SystemExit(
             f"helm() does not accept {refused[0]}=; allowed: {', '.join(RUN_KWARGS)}."
