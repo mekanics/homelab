@@ -1,0 +1,14 @@
+---
+service_sealed_secrets_repo_url: https://bitnami.github.io/sealed-secrets
+# renovate datasource=helm depName=sealed-secrets
+service_sealed_secrets_chart_version: '2.17.9'
+service_sealed_secrets_namespace: kube-system
+
+# Backup of the sealing keys, the only way to decrypt the SealedSecrets in git
+# after the cluster is lost. Outside the repository, so that a run from any
+# checkout uses the same file.
+service_sealed_secrets_keys_file: "{{ lookup('env', 'HOME') }}/.kube/homelab-sealed-secrets-keys.yaml"
+
+# A new controller needs a moment to create its first key.
+service_sealed_secrets_key_retries: 12
+service_sealed_secrets_key_delay: 5

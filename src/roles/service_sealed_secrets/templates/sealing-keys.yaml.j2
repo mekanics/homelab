@@ -1,0 +1,14 @@
+# Private keys of the Sealed Secrets controller. Keep this file secret.
+apiVersion: v1
+kind: List
+items:
+{% for key in service_sealed_secrets_listed_keys %}
+  - apiVersion: v1
+    kind: Secret
+    type: {{ key.type | to_json }}
+    metadata:
+      name: {{ key.metadata.name | to_json }}
+      namespace: {{ key.metadata.namespace | to_json }}
+      labels: {{ key.metadata.labels | to_json(sort_keys=true) }}
+    data: {{ key.data | to_json(sort_keys=true) }}
+{% endfor %}

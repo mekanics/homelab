@@ -1,0 +1,69 @@
+---
+- name: Look for a sealing key backup
+  ansible.builtin.stat:
+    path: '{{ service_sealed_secrets_keys_file }}'
+  register: service_sealed_secrets_backup_stat
+
+- name: Load the sealing key backup
+  block:
+    - name: Read the sealing keys from the backup
+      ansible.builtin.set_fact:
+        service_sealed_secrets_backup_keys: >-
+          {{ (lookup('file', service_sealed_secrets_keys_file) | from_yaml)['items']
+             if service_sealed_secrets_backup_stat.stat.exists else [] }}
+      no_log: true
+
+    - name: Check that the backup holds sealing keys
+      ansible.builtin.assert:
+        that:
+          - service_sealed_secrets_backup_keys | length > 0
+          - service_sealed_secrets_backup_keys | map(attribute='type') | reject('eq', 'kubernetes.io/tls') | length == 0
+          - service_sealed_secrets_backup_keys | map(attribute='metadata.name') | reject('truthy') | length == 0
+          - >-
+            service_sealed_secrets_backup_keys | map(attribute='metadata.namespace')
+            | reject('eq', service_sealed_secrets_namespace) | length == 0
+          - >-
+            service_sealed_secrets_backup_keys | map(attribute='metadata.labels')
+            | reject('contains', 'sealedsecrets.bitnami.com/sealed-secrets-key') | length == 0
+          - service_sealed_secrets_backup_keys | map(attribute='data') | reject('contains', 'tls.crt') | length == 0
+          - service_sealed_secrets_backup_keys | map(attribute='data') | reject('contains', 'tls.key') | length == 0
+      when: service_sealed_secrets_backup_stat.stat.exists
+      no_log: true
+  rescue:
+    # Going on would overwrite what may be the only copy of the keys.
+    - name: Stop because the backup is not usable
+      ansible.builtin.fail:
+        msg: >-
+          {{ service_sealed_secrets_keys_file }} is not a sealing key backup.
+          Nothing was changed. Repair the file, or move it away to start a new one.
+
+- name: Read the sealing keys in the cluster
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: '{{ service_sealed_secrets_namespace }}'
+    label_selectors:
+      - sealedsecrets.bitnami.com/sealed-secrets-key
+  register: service_sealed_secrets_present
+  no_log: true
+
+# The template also drops fields such as resourceVersion, which a backup made
+# with kubectl has and the API server refuses.
+- name: Restore the missing sealing keys
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ (lookup('template', 'sealing-keys.yaml.j2') | from_yaml)['items'] }}"
+  vars:
+    service_sealed_secrets_listed_keys: >-
+      {{ service_sealed_secrets_backup_keys
+         | rejectattr('metadata.name', 'in', service_sealed_secrets_present.resources | map(attribute='metadata.name') | list)
+         | list }}
+  when: service_sealed_secrets_listed_keys | length > 0
+  no_log: true
+
+- name: Fingerprint the names of the sealing keys
+  ansible.builtin.set_fact:
+    service_sealed_secrets_fingerprint: >-
+      {{ (service_sealed_secrets_backup_keys + service_sealed_secrets_present.resources)
+         | map(attribute='metadata.name') | unique | sort | join(' ') | hash('sha256') }}
+  no_log: true

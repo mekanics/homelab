@@ -1,0 +1,35 @@
+---
+- name: Read the sealing keys to back up
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: '{{ service_sealed_secrets_namespace }}'
+    label_selectors:
+      - sealedsecrets.bitnami.com/sealed-secrets-key
+  register: service_sealed_secrets_live
+  until: service_sealed_secrets_live.resources | default([]) | length > 0
+  retries: '{{ service_sealed_secrets_key_retries }}'
+  delay: '{{ service_sealed_secrets_key_delay }}'
+  no_log: true
+
+- name: Ensure the backup directory exists
+  ansible.builtin.file:
+    path: '{{ service_sealed_secrets_keys_file | dirname }}'
+    state: directory
+    mode: '0700'
+
+# A key is never dropped from the backup, not even one the cluster has lost. For
+# a key in both, the cluster has the current label.
+- name: Save the sealing keys
+  ansible.builtin.template:
+    src: sealing-keys.yaml.j2
+    dest: '{{ service_sealed_secrets_keys_file }}'
+    mode: '0600'
+  vars:
+    service_sealed_secrets_lost_keys: >-
+      {{ service_sealed_secrets_backup_keys
+         | rejectattr('metadata.name', 'in', service_sealed_secrets_live.resources | map(attribute='metadata.name') | list)
+         | list }}
+    service_sealed_secrets_listed_keys: >-
+      {{ (service_sealed_secrets_live.resources + service_sealed_secrets_lost_keys) | sort(attribute='metadata.name') }}
+  no_log: true

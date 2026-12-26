@@ -1,4 +1,7 @@
 ---
+# The kubeconfig and the token are secrets: without no_log the diff puts them in
+# ansible.log. To debug a hidden failure, remove no_log locally, not in a commit.
+
 - name: Download K3s install script
   become: true
   ansible.builtin.get_url:
@@ -67,6 +70,7 @@
       ansible.builtin.slurp:
         src: /etc/rancher/k3s/k3s.yaml
       register: kubeconfig_base64
+      no_log: true
 
     - name: Write Kubernetes config file with bootstrap server IP
       ansible.builtin.copy:
@@ -74,6 +78,7 @@
         dest: '{{ playbook_dir }}/kubeconfig.yaml'
         mode: '0600'
       delegate_to: localhost
+      no_log: true
 
 - name: Get k3s token
   become: true
@@ -82,6 +87,7 @@
   ansible.builtin.slurp:
     src: '/var/lib/rancher/k3s/server/node-token'
   register: k3s_token_base64
+  no_log: true
 
 - name: Ensure all nodes have the same token
   become: true
@@ -90,6 +96,7 @@
     content: '{{ k3s_token_base64.content | b64decode | trim }}'
     dest: '{{ k3s_token_file }}'
     mode: '0600'
+  no_log: true
 
 - name: Start other server if any and verify status
   when:

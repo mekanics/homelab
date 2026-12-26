@@ -1,0 +1,17 @@
+---
+# The controller reads its keys only when it starts. The fingerprint changes with
+# the set of keys, so Helm restarts the controller after a restore, also when the
+# run that restored them failed before this task.
+- name: Deploy the Sealed Secrets controller
+  kubernetes.core.helm:
+    name: sealed-secrets-controller
+    chart_ref: sealed-secrets
+    chart_repo_url: '{{ service_sealed_secrets_repo_url }}'
+    chart_version: '{{ service_sealed_secrets_chart_version }}'
+    release_namespace: '{{ service_sealed_secrets_namespace }}'
+    values: "{{ lookup('file', role_path ~ '/files/values.yml') | from_yaml | combine(service_sealed_secrets_key_values) }}"
+    wait: true
+  vars:
+    service_sealed_secrets_key_values:
+      podAnnotations:
+        homelab.io/sealing-keys: '{{ service_sealed_secrets_fingerprint }}'

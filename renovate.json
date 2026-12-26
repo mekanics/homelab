@@ -54,6 +54,13 @@
 			"separateMultipleMinor": true,
 			"separateMinorPatch": true,
 			"allowedVersions": "<1.20.0"
+		},
+		{
+			"description": "Installed by Ansible, so the version is not in a Chart.yaml that names its repository",
+			"matchDatasources": ["helm"],
+			"matchPackageNames": ["sealed-secrets"],
+			"registryUrls": ["https://bitnami.github.io/sealed-secrets"],
+			"separateMultipleMinor": true
 		}
 	]
 }
