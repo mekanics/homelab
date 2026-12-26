@@ -3,6 +3,5 @@ name: cloudnative-pg
 version: 0.0.0
 dependencies:
   - name: cloudnative-pg
-    # renovate datasource=helm depName=cloudnative-pg registryUrl=https://cloudnative-pg.github.io/charts
     version: 0.30.0
     repository: https://cloudnative-pg.github.io/charts
