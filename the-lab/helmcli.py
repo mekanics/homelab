@@ -55,7 +55,8 @@ def helm(args: list[str], **run_kwargs) -> subprocess.CompletedProcess[str]:
 
     Binary: $HELM, else `helm` on PATH. Raises SystemExit when the binary is
     missing, its version cannot be read, or its major is not ARGO_HELM_MAJOR.
-    The version is read once per process. run_kwargs go to subprocess.run.
+    A successful version read is cached per absolute path per process. A failed
+    read may be repeated on the next call. run_kwargs go to subprocess.run.
 
     The binary is resolved to an absolute path before the check, so env= and
     cwd= cannot make another one run. executable= could, so it is refused.
