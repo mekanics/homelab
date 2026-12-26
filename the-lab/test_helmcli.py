@@ -18,22 +18,31 @@ from pathlib import Path
 from helmcli import helm
 
 
-def stub(path: Path, version: str, label: str = "ran") -> str:
+def script(path: Path, version_command: str, label: str = "ran") -> str:
     path.parent.mkdir(exist_ok=True)
     path.write_text(
         "#!/bin/sh\n"
-        f'if [ "$1" = version ]; then echo "{version}"; else echo "{label}: $*"; fi\n'
+        f'if [ "$1" = version ]; then {version_command}; else echo "{label}: $*"; fi\n'
     )
     path.chmod(0o755)
     return str(path)
 
 
+def stub(path: Path, version: str, label: str = "ran") -> str:
+    return script(path, f'echo "{version}"', label)
+
+
 def exit_message(args: list[str], **run_kwargs) -> str | None:
-    """Return the message Helm was refused with, or None if it ran."""
+    """Return the message Helm was refused with, or None if it ran.
+
+    Any other exception comes back as its repr, which no case accepts.
+    """
     try:
         helm(args, capture_output=True, text=True, **run_kwargs)
     except SystemExit as exc:
         return str(exc)
+    except Exception as exc:
+        return repr(exc)
     return None
 
 
@@ -65,6 +74,17 @@ def main() -> int:
         message = exit_message(["template", "x"])
         if not (message or "").startswith("Cannot read the Helm version from"):
             failures.append(f"malformed version not refused: {message!r}")
+
+        unreadable = {
+            "leading-spaces": "printf '  v4.3.3\\n'",
+            "not-utf8": "printf '\\377\\n'",
+            "exit-3": "echo v4.3.3; exit 3",
+        }
+        for name, version_command in unreadable.items():
+            os.environ["HELM"] = script(directory / name, version_command)
+            message = exit_message(["template", "x"])
+            if not (message or "").startswith("Cannot read the Helm version from"):
+                failures.append(f"{name} version not refused: {message!r}")
 
         os.environ["HELM"] = stub(directory / "prerelease", "v4.0.0-rc.1+gabc")
         message = exit_message(["template", "x"])
