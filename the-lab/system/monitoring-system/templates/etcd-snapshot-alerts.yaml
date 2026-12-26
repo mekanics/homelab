@@ -1,0 +1,46 @@
+# Both rules start from the list of etcd nodes and remove the healthy ones.
+# A node with no series at all therefore fires too: that is how two servers
+# went 72 days without shipping a snapshot and nothing reported it.
+# max by (node) keeps the kube-state-metrics pod out of the alert's labels,
+# so a restart of that pod does not reset the alert and send it again.
+#
+# Confirmed against VictoriaMetrics on 2026-12-26:
+# kube_node_role{role="etcd"} has one series per server, and its node label
+# is the directory name the sync script labels its metric with.
+# k3s_etcd_snapshot_save_duration_seconds_count grows by one per scheduled
+# snapshot (every 6 hours). The kubelet job's copy carries that node label;
+# the apiserver job's copy has none and falls out of the match on node.
+# 13 hours is two missed runs of either job.
+#
+# The Slack receiver for warnings prints the summary only, so the summary
+# says where to look and there is no description.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: etcd-snapshot-alerts
+  namespace: {{ .Release.Namespace }}
+spec:
+  groups:
+    - name: etcd-snapshots
+      rules:
+        - alert: EtcdSnapshotSyncStale
+          expr: |
+            max by (node) (kube_node_role{role="etcd"})
+              unless on (node)
+            (time() - homelab_etcd_snapshot_sync_last_success_timestamp_seconds < 13 * 3600)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'No etcd snapshot of {{`{{ $labels.node }}`}} reached the NAS in the last 13 hours. See /var/log/etcd-snapshot-sync.log on the node.'
+
+        - alert: K3sEtcdSnapshotStale
+          expr: |
+            max by (node) (kube_node_role{role="etcd"})
+              unless on (node)
+            (sum by (node) (increase(k3s_etcd_snapshot_save_duration_seconds_count{status="success"}[13h])) > 0)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'k3s saved no etcd snapshot on {{`{{ $labels.node }}`}} in the last 13 hours. See journalctl -u k3s on the node.'

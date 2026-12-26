@@ -250,6 +250,24 @@ victoria-metrics-k8s-stack:
             - severity = warning
           equal: ['alertname', 'namespace']
 
+  prometheus-node-exporter:
+    # The etcd snapshot sync on each server records its last success as a
+    # textfile metric (src/roles/k3s_install/files/sync-etcd-snapshots.sh).
+    # Lists replace on merge, so the chart's two default flags are repeated
+    # here to add the third.
+    extraArgs:
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/.+)($|/)
+      - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs)$
+      - --collector.textfile.directory=/var/lib/node_exporter/textfile_collector
+    # DirectoryOrCreate: a node without the directory would make the
+    # collector fail and raise NodeTextFileCollectorScrapeError.
+    extraHostVolumeMounts:
+      - name: textfile
+        hostPath: /var/lib/node_exporter/textfile_collector
+        mountPath: /var/lib/node_exporter/textfile_collector
+        readOnly: true
+        type: DirectoryOrCreate
+
   kubelet:
     vmScrapes:
       kubelet:

@@ -32,3 +32,20 @@ k3s_etcd_snapshot_nfs:
   # nofail: a NAS that is down at boot must not fail the node's remote mounts.
   opts: nfsvers=4,hard,noatime,nofail
   sync_script: /usr/local/sbin/sync-etcd-snapshots
+
+# The mount is hard, so a sync blocks for as long as the NAS is away. flock
+# keeps cron from stacking a new one every six hours; timeout -k ends the
+# blocked one (only SIGKILL interrupts hard NFS I/O).
+k3s_etcd_snapshot_sync_command: >-
+  flock -n /run/lock/sync-etcd-snapshots.lock
+  timeout -k 60 3600
+  {{ k3s_etcd_snapshot_nfs.sync_script }}
+  {{ k3s_server_location }}/server/db/snapshots
+  {{ k3s_etcd_snapshot_nfs.mount_point }}
+  {{ k3s_etcd_snapshot_nfs.mount_point }}/{{ inventory_hostname }}
+
+# The sync script records each success here: this is its built-in default,
+# and the path the monitoring-system chart mounts into node-exporter.
+# the-lab/system/monitoring-system/test_etcd_snapshot_alerts.py fails when
+# the three differ.
+node_exporter_textfile_dir: /var/lib/node_exporter/textfile_collector
