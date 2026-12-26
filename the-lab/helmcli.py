@@ -17,6 +17,13 @@ ARGO_HELM_MAJOR = 4  # Argo CD's repo-server renders with its bundled Helm
 
 INSTALL_HINT = f"Install Helm {ARGO_HELM_MAJOR} or set HELM=/path/to/helm."
 
+# The whole output of `helm version`, with at most one line ending. Matched as
+# bytes: every accepted character is ASCII, so output that is not UTF-8 fails
+# the match instead of raising a decode error.
+VERSION_OUTPUT = re.compile(
+    rb"v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?(?:\r?\n)?"
+)
+
 
 @functools.cache
 def _version(binary: str) -> str:
@@ -26,17 +33,13 @@ def _version(binary: str) -> str:
         result = subprocess.run(
             [binary, "version", "--template", "{{.Version}}"],
             capture_output=True,
-            text=True,
         )
     except OSError as exc:  # e.g. built for another platform
         raise SystemExit(f"{unreadable}{exc}") from None
-    version = result.stdout.strip()
-    readable = re.fullmatch(
-        r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?", version
-    )
-    if result.returncode != 0 or not readable:
-        raise SystemExit(f"{unreadable}{(result.stdout + result.stderr).strip()}")
-    return version.removeprefix("v").split("+")[0]
+    match = VERSION_OUTPUT.fullmatch(result.stdout)
+    if result.returncode != 0 or match is None:
+        raise SystemExit(f"{unreadable}{result.stdout + result.stderr!r}")
+    return match[1].decode()
 
 
 def _resolve(name: str) -> str:
@@ -61,7 +64,7 @@ def helm(args: list[str], **run_kwargs) -> subprocess.CompletedProcess[str]:
         raise SystemExit("helm() picks the binary itself; do not pass executable=.")
     binary = _resolve(os.environ.get("HELM") or "helm")
     version = _version(binary)
-    if int(version.split(".")[0]) != ARGO_HELM_MAJOR:
+    if version.split(".")[0] != str(ARGO_HELM_MAJOR):
         raise SystemExit(
             f"Helm {version} found; Argo CD renders with Helm {ARGO_HELM_MAJOR}. "
             f"{INSTALL_HINT}"
