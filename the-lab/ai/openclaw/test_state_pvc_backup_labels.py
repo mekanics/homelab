@@ -15,6 +15,7 @@ one volumeMount uses the state directory.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import tempfile
 from pathlib import Path
 
 CHART_DIR = Path(__file__).resolve().parent
-LOCAL_DEP = Path("/Users/ajoly/Development/private/charts/charts/openclaw")
+LOCAL_DEP = Path(os.environ.get("OPENCLAW_CHART_DIR", "/Users/ajoly/Development/private/charts/charts/openclaw"))
 
 REQUIRED = {
     "recurring-job.longhorn.io/source": "enabled",
@@ -52,9 +53,38 @@ def local_dep_version() -> str:
     raise SystemExit(f"no version in {LOCAL_DEP}/Chart.yaml")
 
 
+def dep_version(chart_yaml: str, name: str) -> str:
+    """Version of the dependency `name` in the text of a Chart.yaml."""
+    version = subprocess.run(
+        ["yq", "-r", f'.dependencies[] | select(.name == "{name}") | .version'],
+        input=chart_yaml,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if not version or version == "null":
+        raise SystemExit(f"no version for dependency {name} in Chart.yaml")
+    return version
+
+
+def pinned_dep_version() -> str:
+    """dep_version of `openclaw` in the-lab/ai/openclaw/Chart.yaml."""
+    return dep_version((CHART_DIR / "Chart.yaml").read_text(), "openclaw")
+
+
+def check_pin(pinned: str, local: str) -> None:
+    """Raise SystemExit when the pinned and the local chart version differ."""
+    if pinned != local:
+        raise SystemExit(
+            f"openclaw chart pin is {pinned} but {LOCAL_DEP} is {local}: "
+            "check out the pinned version or set OPENCLAW_CHART_DIR."
+        )
+
+
 def render() -> str:
     if not LOCAL_DEP.is_dir():
         raise SystemExit(f"openclaw chart not found at {LOCAL_DEP}")
+    check_pin(pinned_dep_version(), local_dep_version())
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "Chart.yaml").write_text(
