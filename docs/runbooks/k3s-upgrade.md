@@ -18,7 +18,10 @@ Run everything from the Mac, in the root of this repository, unless a step says 
 export KUBECONFIG=~/.kube/kubeconfig-homelab.yaml
 ```
 
-Ansible needs `DEPLOY_SSH_KEY_FILE`. It is set in `.env`, which `make` loads.
+Ansible reads two settings from `.env`, which `make` loads:
+
+- `DEPLOY_SSH_KEY_FILE`: the SSH key for the nodes.
+- `ANSIBLE_INVENTORY=src/inventory.yml`: the inventory. The value in `.env.example` points to a file that does not exist. With it, Ansible prints `No inventory was parsed`, matches no hosts and exits 0, so a run that did nothing looks like a success.
 
 ## Rules
 
@@ -44,6 +47,13 @@ The version bump itself is a Renovate pull request. It changes `src/inventory.ym
 
   ```sh
   findmnt /mnt/mercury-k3s-snapshots
+  ```
+
+- [ ] `.env` sets `ANSIBLE_INVENTORY=src/inventory.yml`. `make -n cluster-upgrade` shows the command without running it, but not the inventory. A real run must list the node name in its `PLAY RECAP`. If it does not, nothing was upgraded.
+
+  ```sh
+  grep '^ANSIBLE_INVENTORY=' .env
+  make -n cluster-upgrade
   ```
 
 ## Before each k3s hop
@@ -95,7 +105,7 @@ The role does this on each node, in this order:
 | Step | On failure |
 | --- | --- |
 | Take the snapshot `pre-<version>` on the first server, ship it to the NAS and compare it byte for byte (only while no node is on the target version) | Nothing touched |
-| Preflight gate: all nodes Ready and uncordoned, API server ready, all attached volumes healthy, no disruption budget with 0 allowed evictions on this node | Nothing touched. The message names what blocks |
+| Preflight gate: all nodes Ready and uncordoned, API server ready, all attached volumes healthy, no disruption budget with 0 allowed evictions on this node, except in `longhorn-system` | Nothing touched. The message names what blocks |
 | Drain | Node uncordoned again, nothing upgraded |
 | Install the binary, restart k3s | — |
 | Wait until the node reports the new version and its DaemonSet pods are Ready | Node stays cordoned. Quorum holds with two of three |
@@ -104,14 +114,62 @@ The role does this on each node, in this order:
 
 `<version>` is the target version with `-` in place of `+`, for example `pre-v1.34.1-k3s1`. k3s adds the node name and a timestamp to the file name.
 
-Re-running the same command resumes: an upgraded node is skipped.
+The preflight gate ignores disruption budgets in the `longhorn-system` namespace, because Longhorn removes its own when a node is cordoned. A budget there with 0 allowed evictions does not block the preflight.
 
-A skipped node is not uncordoned. If the run failed after the new binary was installed, a re-run leaves the node cordoned, and the preflight gate blocks the next node. Fix the node, check that it is Ready on the new version and that its DaemonSet pods are Ready, then uncordon it by hand:
+### If a run stops
+
+The role skips a node once its installed k3s binary reports the target version. What to do depends on where the run stopped. In every case, the preflight gate of the next node refuses to start while a node is cordoned or a volume is not healthy.
+
+**At the snapshot, the preflight gate or the drain.** The node is untouched. After a failed drain it is uncordoned again. Fix what blocked, then run the same command again. It starts that node from the beginning. The one exception is a run that was cut off during the drain, by Ctrl-C or a lost SSH connection: the role could not uncordon the node. Run `kubectl uncordon <node>` first.
+
+**After the drain, but before the uncordon.** This covers the install, the restart and the wait for the new version. The node stays cordoned and k3s may not have been restarted. Once the new binary is installed, a re-run skips this node and does not repeat the remaining checks. Finish it by hand:
+
+1. On the node, check the installed version and whether the role left its backup of the systemd unit behind:
+
+   ```sh
+   k3s --version
+   ls /etc/systemd/system/k3s.service.bak
+   ```
+
+   If the backup exists, the run stopped before it cleaned up. Put the original unit back:
+
+   ```sh
+   sudo cp -p /etc/systemd/system/k3s.service.bak /etc/systemd/system/k3s.service
+   sudo systemctl daemon-reload
+   ```
+
+   If `k3s --version` still shows the old version, the install did not happen. Run `kubectl uncordon <node>` from the Mac, then run the same `make` command again. Skip the steps below.
+
+2. On the node, check k3s. Restart it if it is not running the new version:
+
+   ```sh
+   systemctl status k3s
+   sudo systemctl restart k3s
+   ```
+
+3. From the Mac, wait until the node shows the new version and Ready, and its DaemonSet pods are Ready:
+
+   ```sh
+   kubectl get node <node>
+   kubectl get pods -A --field-selector spec.nodeName=<node>
+   ```
+
+4. Uncordon the node:
+
+   ```sh
+   kubectl uncordon <node>
+   ```
+
+5. Wait until every attached Longhorn volume is healthy. Only then start the next node:
+
+   ```sh
+   kubectl -n longhorn-system get volumes.longhorn.io
+   ```
+
+**At the wait for healthy volumes.** The node is already upgraded and uncordoned. Do not re-run the command for this node. Wait until every attached volume is healthy, then start the next node:
 
 ```sh
-kubectl get nodes
-kubectl get pods -A -o wide --field-selector spec.nodeName=<node>
-kubectl uncordon <node>
+kubectl -n longhorn-system get volumes.longhorn.io
 ```
 
 ### Expected impact
@@ -152,15 +210,36 @@ kubectl uncordon <node>
 
 ### Patch hop (same minor)
 
-Reinstall the previous binary on the node and restart k3s. The install script can replace the systemd unit, so save the unit first and put it back:
+Do this on the node. The install script can replace the systemd unit, so the unit is saved first and put back afterwards. Run all blocks in the same shell session, because they share variables.
 
-```sh
-sudo cp -p /etc/systemd/system/k3s.service /etc/systemd/system/k3s.service.bak
-sudo INSTALL_K3S_SKIP_START=true INSTALL_K3S_VERSION=<old> /usr/local/bin/k3s-install.sh
-sudo mv /etc/systemd/system/k3s.service.bak /etc/systemd/system/k3s.service
-sudo systemctl daemon-reload
-sudo systemctl restart k3s
-```
+1. Choose the saved unit. The upgrade role keeps its own temporary backup in `k3s.service.bak`. If that file exists, a role run was interrupted and it is the original unit: keep it and restore from it. Otherwise this saves the current unit to `k3s.service.manual-rollback`, unless an interrupted rollback already did.
+
+   ```sh
+   unit=/etc/systemd/system/k3s.service
+   saved=$unit.manual-rollback
+   if [ -e "$unit.bak" ]; then
+     saved=$unit.bak
+   elif [ ! -e "$saved" ]; then
+     sudo cp -p "$unit" "$saved"
+   fi
+   echo "$saved"
+   ```
+
+2. Reinstall the previous version without starting it, then put the unit back:
+
+   ```sh
+   sudo INSTALL_K3S_SKIP_START=true INSTALL_K3S_VERSION=<old> /usr/local/bin/k3s-install.sh
+   sudo cp -p "$saved" "$unit"
+   sudo systemctl daemon-reload
+   ```
+
+3. Restart k3s. Delete the saved unit only once k3s runs the previous version, so that a later rollback does not restore an outdated one:
+
+   ```sh
+   sudo systemctl restart k3s
+   systemctl status k3s
+   sudo rm "$saved"
+   ```
 
 ### One node fails during a minor hop
 
@@ -177,36 +256,62 @@ This is the k3s [Rolling Back](https://docs.k3s.io/upgrades/roll-back) procedure
 
 Finish each step on every node it names before you start the next one.
 
-1. On every node, stop k3s and all its containers:
+1. If the Kubernetes API is still available, drain all nodes from the Mac so that workloads stop gracefully:
+
+   ```sh
+   kubectl drain --ignore-daemonsets --delete-emptydir-data pi-homelab.local pi-homelab-master-1.local pi-homelab-master-2.local
+   ```
+
+   A disruption budget can keep this from finishing, because evicted pods have no node left to start on. In that case stop it with Ctrl-C and go on. The next step stops everything that is left.
+
+2. On every node, stop k3s and all its containers:
 
    ```sh
    sudo k3s-killall.sh
    ```
 
-2. On every node, reinstall the old version without starting it. Save the systemd unit and put it back, as in a patch rollback:
+3. On every node, reinstall the old version without starting it. Do steps 1 and 2 of the patch rollback above. Do not do its step 3, which restarts k3s.
 
-   ```sh
-   sudo cp -p /etc/systemd/system/k3s.service /etc/systemd/system/k3s.service.bak
-   sudo INSTALL_K3S_SKIP_START=true INSTALL_K3S_VERSION=<old> /usr/local/bin/k3s-install.sh
-   sudo mv /etc/systemd/system/k3s.service.bak /etc/systemd/system/k3s.service
-   sudo systemctl daemon-reload
-   ```
-
-3. On `pi-homelab.local` only, restore the snapshot, then start k3s. This is the node without a `server:` line in `/etc/rancher/k3s/config.yaml`.
+4. On `pi-homelab.local` only, restore the snapshot, then start k3s. This is the node without a `server:` line in `/etc/rancher/k3s/config.yaml`.
 
    ```sh
    sudo k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>
    sudo systemctl start k3s
    ```
 
-4. On `pi-homelab-master-1.local` and `pi-homelab-master-2.local`, delete the old etcd data, then start k3s. **Never run this on `pi-homelab.local`.**
+5. On `pi-homelab-master-1.local` and `pi-homelab-master-2.local`, delete the old etcd data, then start k3s. **Never run this on `pi-homelab.local`.**
 
    ```sh
    sudo rm -rf /var/lib/rancher/k3s/server/db
    sudo systemctl start k3s
    ```
 
+6. From the Mac, check that all three nodes are Ready on the old version. Uncordon any node that shows `SchedulingDisabled`:
+
+   ```sh
+   kubectl get nodes
+   kubectl uncordon <node>
+   ```
+
+7. On every node, once k3s runs the old version, delete the saved systemd unit:
+
+   ```sh
+   sudo rm -f /etc/systemd/system/k3s.service.bak /etc/systemd/system/k3s.service.manual-rollback
+   ```
+
 ## The Cilium hop
+
+`make cilium-upgrade` runs the whole `k3s_cilium` role, not only the Helm upgrade. Before you start:
+
+- [ ] The checkout has `src/kubeconfig.yaml`. The last task of the role reads and rewrites this file. Git ignores it, so use the main checkout, not a fresh worktree. Exporting `KUBECONFIG` does not replace it. Without the file, the Helm upgrade can succeed and the play then fails.
+
+  ```sh
+  ls src/kubeconfig.yaml
+  ```
+
+- [ ] The three nodes are reachable over SSH. The first play of the playbook still gathers facts from them, although the tag filter skips its tasks.
+
+The steps:
 
 1. Run the pre-flight check from [Cilium's upgrade guide](https://docs.cilium.io/en/stable/operations/upgrade/) for the target version:
 
@@ -234,7 +339,7 @@ Finish each step on every node it names before you start the next one.
    helm delete cilium-preflight -n kube-system
    ```
 
-4. Merge the Renovate pull request and pull `main`. Then upgrade:
+4. Merge the Renovate pull request and pull `main`. Check `ls src/kubeconfig.yaml` again if you changed checkouts. Then upgrade:
 
    ```sh
    make cilium-upgrade
