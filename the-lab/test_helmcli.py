@@ -17,6 +17,8 @@ from pathlib import Path
 
 from helmcli import helm
 
+UNREADABLE = "Cannot read the Helm version from"
+
 
 def script(path: Path, version_command: str, label: str = "ran") -> str:
     path.parent.mkdir(exist_ok=True)
@@ -32,18 +34,17 @@ def stub(path: Path, version: str, label: str = "ran") -> str:
     return script(path, f'echo "{version}"', label)
 
 
-def exit_message(args: list[str], **run_kwargs) -> str | None:
-    """Return the message Helm was refused with, or None if it ran.
+def outcome(args: list[str], **run_kwargs) -> tuple[type[BaseException] | None, str]:
+    """Return the exception type and message of a call, or (None, "") if it ran.
 
-    Any other exception comes back as its repr, which no case accepts.
+    The type matters: a refusal is a SystemExit. Any other exception with the
+    same message would reach the maintainer as a traceback.
     """
     try:
         helm(args, capture_output=True, text=True, **run_kwargs)
-    except SystemExit as exc:
-        return str(exc)
-    except Exception as exc:
-        return repr(exc)
-    return None
+    except (SystemExit, Exception) as exc:
+        return type(exc), str(exc)
+    return None, ""
 
 
 def main() -> int:
@@ -53,12 +54,13 @@ def main() -> int:
         helm4 = stub(directory / "helm4", "v4.3.3+gcd79a89")
 
         os.environ["HELM"] = stub(directory / "helm3", "v3.20.2+g8fb76d6")
-        message = exit_message(["template", "x"])
-        if message != (
+        raised, message = outcome(["template", "x"])
+        expected = (
             "Helm 3.20.2 found; Argo CD renders with Helm 4. "
             "Install Helm 4 or set HELM=/path/to/helm."
-        ):
-            failures.append(f"Helm 3 not refused as expected: {message!r}")
+        )
+        if raised is not SystemExit or message != expected:
+            failures.append(f"Helm 3 not refused as expected: {raised} {message!r}")
 
         os.environ["HELM"] = helm4
         result = helm(["template", "x"], capture_output=True, text=True)
@@ -66,30 +68,31 @@ def main() -> int:
             failures.append(f"Helm 4 call not passed through: {result}")
 
         os.environ["HELM"] = str(directory / "missing")
-        message = exit_message(["version"])
-        if message is None or "Helm not found" not in message or "HELM=" not in message:
-            failures.append(f"missing Helm not explained: {message!r}")
+        raised, message = outcome(["version"])
+        explained = "Helm not found" in message and "HELM=" in message
+        if raised is not SystemExit or not explained:
+            failures.append(f"missing Helm not explained: {raised} {message!r}")
 
         os.environ["HELM"] = stub(directory / "malformed", "v4.3.3.9")
-        message = exit_message(["template", "x"])
-        if not (message or "").startswith("Cannot read the Helm version from"):
-            failures.append(f"malformed version not refused: {message!r}")
+        raised, message = outcome(["template", "x"])
+        if raised is not SystemExit or not message.startswith(UNREADABLE):
+            failures.append(f"malformed version not refused: {raised} {message!r}")
 
         unreadable = {
             "leading-spaces": "printf '  v4.3.3\\n'",
-            "not-utf8": "printf '\\377\\n'",
+            "not-utf8": "printf '\\377'",
             "exit-3": "echo v4.3.3; exit 3",
         }
         for name, version_command in unreadable.items():
             os.environ["HELM"] = script(directory / name, version_command)
-            message = exit_message(["template", "x"])
-            if not (message or "").startswith("Cannot read the Helm version from"):
-                failures.append(f"{name} version not refused: {message!r}")
+            raised, message = outcome(["template", "x"])
+            if raised is not SystemExit or not message.startswith(UNREADABLE):
+                failures.append(f"{name} version not refused: {raised} {message!r}")
 
         os.environ["HELM"] = stub(directory / "prerelease", "v4.0.0-rc.1+gabc")
-        message = exit_message(["template", "x"])
-        if message is not None:
-            failures.append(f"Helm 4 pre-release refused: {message!r}")
+        raised, message = outcome(["template", "x"])
+        if raised is not None:
+            failures.append(f"Helm 4 pre-release refused: {raised} {message!r}")
 
         # Found on PATH, not through an absolute $HELM: only then could the
         # PATH in env= select another binary than the one that was checked.
@@ -107,9 +110,10 @@ def main() -> int:
             failures.append(f"env= changed which Helm ran: {result}")
 
         os.environ["HELM"] = helm4
-        message = exit_message(["version"], executable="/bin/echo")
-        if message != "helm() picks the binary itself; do not pass executable=.":
-            failures.append(f"executable= not refused: {message!r}")
+        raised, message = outcome(["version"], executable="/bin/echo")
+        expected = "helm() picks the binary itself; do not pass executable=."
+        if raised is not SystemExit or message != expected:
+            failures.append(f"executable= not refused: {raised} {message!r}")
 
     if failures:
         print(*failures, sep="\n", file=sys.stderr)
