@@ -4,6 +4,9 @@ metadata:
   name: postgres-cluster
 spec:
   instances: 1
+  # A single-instance cluster's budget allows no eviction, so it blocks every
+  # node drain, while a drain stops the only instance either way.
+  enablePDB: false
   primaryUpdateStrategy: unsupervised
   # Required for pg_dump CronJob and admin access. Auto-generates postgres-cluster-superuser secret.
   enableSuperuserAccess: true

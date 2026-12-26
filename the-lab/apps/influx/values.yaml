@@ -3,6 +3,10 @@ influxdb2:
   adminUser:
     existingSecret: influxdb-auth
 
+  # One replica: a disruption budget protects nothing and only blocks node drains.
+  pdb:
+    create: false
+
   ingress:
     enabled: true
     className: nginx
@@ -77,6 +81,10 @@ telegraf:
   tplVersion: 2
   service:
     enabled: false
+
+  # One replica: a disruption budget protects nothing and only blocks node drains.
+  pdb:
+    create: false
 
   env:
     - name: HOSTNAME
