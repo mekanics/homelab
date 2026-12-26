@@ -6,6 +6,11 @@ cilium_namespace: kube-system
 cilium_version: '1.18.3'
 
 cilium_values:
+  # Cilium's upgrade guide asks for the version first installed on the cluster,
+  # so that an upgrade keeps that version's datapath defaults. Do not bump it
+  # together with cilium_version.
+  upgradeCompatibility: '1.18'
+
   operator:
     replicas: 2
   kubeProxyReplacement: true

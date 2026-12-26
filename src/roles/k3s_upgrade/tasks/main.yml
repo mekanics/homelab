@@ -40,13 +40,44 @@
 - name: Update node only if needed
   when: installed_k3s_version is version(k3s_version, '<')
   block:
+    - name: Take the pre-upgrade etcd snapshot
+      when: "'servers' in group_names"
+      ansible.builtin.include_tasks: snapshot.yml
+
+    # The retries absorb an API blip or a pod that is still starting. A real
+    # blocker still fails after about a minute, with the node untouched.
+    - name: Check the cluster is safe to drain this node
+      when: "'servers' in group_names"
+      ansible.builtin.script:
+        cmd: upgrade_gate.py preflight --node {{ inventory_hostname }}
+        executable: python3
+      register: k3s_upgrade_preflight
+      until: k3s_upgrade_preflight.rc == 0
+      retries: '{{ k3s_upgrade_preflight_retries }}'
+      delay: 15
+      changed_when: false
+
     - name: Drain node before upgrade
       when: "'servers' in group_names"
-      ansible.builtin.command:
-        cmd: >
-          k3s kubectl drain {{ inventory_hostname }}
-          --ignore-daemonsets --delete-emptydir-data --timeout=300s
-      changed_when: true
+      block:
+        - name: Drain node before upgrade
+          ansible.builtin.command:
+            cmd: >
+              k3s kubectl drain {{ inventory_hostname }}
+              --ignore-daemonsets --delete-emptydir-data --timeout={{ k3s_upgrade_drain_timeout }}
+          changed_when: true
+      rescue:
+        - name: Uncordon node after failed drain
+          ansible.builtin.command:
+            cmd: k3s kubectl uncordon {{ inventory_hostname }}
+          changed_when: true
+
+        - name: Stop because the node was not drained
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }} was not drained. It was uncordoned again and
+              nothing was upgraded. The output of the drain task names the pods
+              that could not be evicted.
 
     - name: Find K3s service files
       ansible.builtin.find:
@@ -93,13 +124,15 @@
         daemon_reload: true
         name: k3s
 
-    - name: Wait for node to be Ready after upgrade
+    # Ready alone proves nothing here: it is still true from before the restart.
+    - name: Wait for the node to report the new version
       when: "'servers' in group_names"
-      ansible.builtin.command:
-        cmd: k3s kubectl wait node/{{ inventory_hostname }} --for=condition=Ready --timeout=30s
-      register: node_ready
-      until: node_ready.rc == 0
-      retries: 8
+      ansible.builtin.script:
+        cmd: upgrade_gate.py settled --node {{ inventory_hostname }} --version {{ k3s_version }}
+        executable: python3
+      register: k3s_upgrade_settled
+      until: k3s_upgrade_settled.rc == 0
+      retries: '{{ k3s_upgrade_settle_retries }}'
       delay: 15
       changed_when: false
 
@@ -108,6 +141,18 @@
       ansible.builtin.command:
         cmd: k3s kubectl uncordon {{ inventory_hostname }}
       changed_when: true
+
+    # The next node must not go down while replicas on this one are rebuilding.
+    - name: Wait for Longhorn volumes to be healthy again
+      when: "'servers' in group_names"
+      ansible.builtin.script:
+        cmd: upgrade_gate.py volumes
+        executable: python3
+      register: k3s_upgrade_volumes
+      until: k3s_upgrade_volumes.rc == 0
+      retries: '{{ k3s_upgrade_volume_retries }}'
+      delay: 15
+      changed_when: false
 
     - name: Restart K3s service [agent]
       when: "'agents' in group_names"
