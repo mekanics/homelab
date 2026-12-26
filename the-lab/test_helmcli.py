@@ -142,6 +142,25 @@ def main() -> int:
         if raised is not SystemExit or message != expected:
             failures.append(f"string arguments not refused: {raised} {message!r}")
 
+        # Several refusals apply: keyword arguments come before args, and the
+        # first name in sorted order is reported.
+        raised, message = outcome(
+            ["template", "x"], encoding="utf-8", executable="/bin/echo"
+        )
+        expected = f"helm() does not accept encoding=; {ALLOWED}"
+        if raised is not SystemExit or message != expected:
+            failures.append(f"encoding= not reported first: {raised} {message!r}")
+
+        raised, message = outcome(["template", "x"], executable="/bin/echo", shell=True)
+        expected = "helm() picks the binary itself; do not pass executable=."
+        if raised is not SystemExit or message != expected:
+            failures.append(f"executable= not reported first: {raised} {message!r}")
+
+        raised, message = outcome("template x", shell=True)
+        expected = f"helm() does not accept shell=; {ALLOWED}"
+        if raised is not SystemExit or message != expected:
+            failures.append(f"shell= not reported before args: {raised} {message!r}")
+
         result = helm(
             ["template", "x"],
             capture_output=True,
