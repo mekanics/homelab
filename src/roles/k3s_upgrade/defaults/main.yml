@@ -1,2 +1,8 @@
 ---
 systemd_dir: /etc/systemd/system
+
+k3s_upgrade_preflight_retries: 4 # x 15 s
+k3s_upgrade_drain_timeout: 300s
+k3s_upgrade_settle_retries: 20 # x 15 s
+k3s_upgrade_volume_retries: 80 # x 15 s = 20 min for replica rebuilds
+k3s_upgrade_snapshot_name: "pre-{{ k3s_version | replace('+', '-') }}"

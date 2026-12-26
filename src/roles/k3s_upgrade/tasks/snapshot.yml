@@ -1,0 +1,43 @@
+---
+# Rolling back a Kubernetes minor needs an etcd snapshot taken on the old minor.
+- name: Read the versions the nodes report
+  delegate_to: "{{ groups['servers'][0] }}"
+  ansible.builtin.command:
+    cmd: k3s kubectl get nodes -o jsonpath='{.items[*].status.nodeInfo.kubeletVersion}'
+  register: k3s_upgrade_node_versions
+  changed_when: false
+
+# Once a node runs the target version the hop has begun: a snapshot taken now
+# would replace the restore point with one that is no use for a rollback.
+- name: Save a restore point while no node is on the target version
+  when: k3s_version not in k3s_upgrade_node_versions.stdout.split()
+  block:
+    - name: Save the etcd snapshot
+      delegate_to: "{{ groups['servers'][0] }}"
+      ansible.builtin.command:
+        cmd: k3s etcd-snapshot save --name {{ k3s_upgrade_snapshot_name }}
+      changed_when: true
+
+    # Same lock as the cron job installed by k3s_install, so the two never overlap.
+    - name: Ship the etcd snapshot to the NAS
+      delegate_to: "{{ groups['servers'][0] }}"
+      ansible.builtin.command:
+        cmd: >-
+          flock -w 600 /run/lock/sync-etcd-snapshots.lock
+          timeout -k 60 3600
+          {{ k3s_etcd_snapshot_nfs.sync_script }}
+          {{ k3s_server_location }}/server/db/snapshots
+          {{ k3s_etcd_snapshot_nfs.mount_point }}
+          {{ k3s_etcd_snapshot_nfs.mount_point }}/{{ groups['servers'][0] }}
+      changed_when: true
+
+    # pipefail makes a missing local snapshot fail the task at ls.
+    - name: Compare the etcd snapshot on the NAS with the local one
+      delegate_to: "{{ groups['servers'][0] }}"
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          snapshot=$(ls -1t {{ k3s_server_location }}/server/db/snapshots/{{ k3s_upgrade_snapshot_name }}-* | head -n 1)
+          cmp "$snapshot" "{{ k3s_etcd_snapshot_nfs.mount_point }}/{{ groups['servers'][0] }}/$(basename "$snapshot")"
+        executable: /bin/bash
+      changed_when: false

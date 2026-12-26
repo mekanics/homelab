@@ -12,6 +12,8 @@ endif
 .RECIPEPREFIX = >
 
 PLAY_CMD=ansible-playbook
+# Restrict cluster-upgrade to one node: make cluster-upgrade LIMIT=<inventory host>
+LIMIT ?=
 
 # Load the env settings so they can be read into the Ansible config
 -include ./.env
@@ -58,7 +60,11 @@ cluster-install: about lint
 
 cluster-upgrade: about lint
 > @echo "Upgrade Kubernetes"
-> $(PLAY_CMD) src/01a-playbook-k3s-upgrade.yml
+> $(PLAY_CMD) src/01a-playbook-k3s-upgrade.yml$(if $(LIMIT), --limit $(LIMIT))
+
+cilium-upgrade: about lint
+> @echo "Upgrade Cilium"
+> $(PLAY_CMD) src/01-playbook-k3s-install.yml --tags cilium
 
 cluster-bootstrap: about lint
 > @echo "Configuring Kubernetes cluster-wide services"

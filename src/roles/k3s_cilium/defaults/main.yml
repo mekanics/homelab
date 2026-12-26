@@ -2,10 +2,15 @@
 # Cilium Configuration Variables
 cilium_repo_url: https://helm.cilium.io
 cilium_namespace: kube-system
-# renovate: datasource=github-releases depName=cilium/cilium
+# renovate datasource=github-releases depName=cilium/cilium
 cilium_version: '1.18.3'
 
 cilium_values:
+  # Cilium's upgrade guide asks for the version first installed on the cluster,
+  # so that an upgrade keeps that version's datapath defaults. Do not bump it
+  # together with cilium_version.
+  upgradeCompatibility: '1.18'
+
   operator:
     replicas: 2
   kubeProxyReplacement: true

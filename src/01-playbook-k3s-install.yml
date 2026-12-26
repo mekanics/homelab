@@ -12,5 +12,6 @@
 
 - name: Install Cilium
   hosts: localhost
+  tags: [cilium]
   roles:
     - k3s_cilium
