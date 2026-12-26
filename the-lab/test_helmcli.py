@@ -18,6 +18,10 @@ from pathlib import Path
 from helmcli import helm
 
 UNREADABLE = "Cannot read the Helm version from"
+WRONG_MAJOR = (
+    "Helm 3.20.2 found; Argo CD renders with Helm 4. "
+    "Install Helm 4 or set HELM=/path/to/helm."
+)
 
 
 def script(path: Path, version_command: str, label: str = "ran") -> str:
@@ -55,11 +59,7 @@ def main() -> int:
 
         os.environ["HELM"] = stub(directory / "helm3", "v3.20.2+g8fb76d6")
         raised, message = outcome(["template", "x"])
-        expected = (
-            "Helm 3.20.2 found; Argo CD renders with Helm 4. "
-            "Install Helm 4 or set HELM=/path/to/helm."
-        )
-        if raised is not SystemExit or message != expected:
+        if raised is not SystemExit or message != WRONG_MAJOR:
             failures.append(f"Helm 3 not refused as expected: {raised} {message!r}")
 
         os.environ["HELM"] = helm4
@@ -108,6 +108,17 @@ def main() -> int:
         )
         if result.stdout != "checked: template x\n":
             failures.append(f"env= changed which Helm ran: {result}")
+
+        # `current` links to release/tools, so current/../bin is release/bin for
+        # the operating system. Collapsing the `..` as text would give bin/helm.
+        (directory / "release" / "tools").mkdir(parents=True)
+        (directory / "current").symlink_to("release/tools")
+        stub(directory / "release" / "bin" / "helm", "v3.20.2+g8fb76d6")
+        stub(directory / "bin" / "helm", "v4.3.3+gcd79a89", "collapsed")
+        os.environ["HELM"] = f"{directory}/current/../bin/helm"
+        raised, message = outcome(["template", "x"])
+        if raised is not SystemExit or message != WRONG_MAJOR:
+            failures.append(f"another Helm than $HELM checked: {raised} {message!r}")
 
         os.environ["HELM"] = helm4
         raised, message = outcome(["version"], executable="/bin/echo")
