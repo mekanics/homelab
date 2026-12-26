@@ -39,6 +39,21 @@
 			"minimumReleaseAge": "7 days",
 			"automerge": true,
 			"automergeType": "branch"
+		},
+		{
+			"description": "k3s moves one minor at a time, and patch releases get their own PR. Held below 1.36 until ingress-nginx is replaced: its last release supports Kubernetes up to 1.35",
+			"matchPackageNames": ["k3s-io/k3s"],
+			"separateMultipleMinor": true,
+			"separateMinorPatch": true,
+			"allowedVersions": "<1.36.0"
+		},
+		{
+			"description": "Cilium is installed as Helm chart x.y.z and released on GitHub as vx.y.z. One minor at a time. Held below 1.20 until the k3s 1.36 hop",
+			"matchPackageNames": ["cilium/cilium"],
+			"extractVersion": "^v(?<version>.+)$",
+			"separateMultipleMinor": true,
+			"separateMinorPatch": true,
+			"allowedVersions": "<1.20.0"
 		}
 	]
 }
