@@ -97,6 +97,17 @@ victoria-metrics-k8s-stack:
           access: proxy
           uid: prometheus
           isDefault: true
+    alertmanager:
+      datasources:
+        # Grafana finds a provisioned datasource by name, then updates it by
+        # uid. Its database has had this one as lowercase since
+        # kube-prometheus-stack; the chart default (Alertmanager) matches no
+        # row, and Grafana exits when that happens at startup.
+        - name: Alertmanager
+          access: proxy
+          uid: alertmanager
+          jsonData:
+            implementation: prometheus
     extra:
       - name: Loki
         type: loki
