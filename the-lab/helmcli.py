@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import shutil
 import subprocess
 
 ARGO_HELM_MAJOR = 4  # Argo CD's repo-server renders with its bundled Helm
@@ -27,14 +28,21 @@ def _version(binary: str) -> str:
             capture_output=True,
             text=True,
         )
-    except FileNotFoundError:
-        raise SystemExit(f"Helm not found ({binary}). {INSTALL_HINT}") from None
-    except OSError as exc:  # e.g. not executable
+    except OSError as exc:  # e.g. built for another platform
         raise SystemExit(f"{unreadable}{exc}") from None
-    match = re.fullmatch(r"v(\d+\.\d+\.\d+[^\s+]*)(\+\S+)?", result.stdout.strip())
-    if result.returncode != 0 or match is None:
+    version = result.stdout.strip()
+    readable = re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?", version)
+    if result.returncode != 0 or not readable:
         raise SystemExit(f"{unreadable}{(result.stdout + result.stderr).strip()}")
-    return match[1]
+    return version.removeprefix("v").split("+")[0]
+
+
+def _resolve(name: str) -> str:
+    """Return the absolute path of a Helm binary, looked up as a shell would."""
+    path = shutil.which(name)
+    if path is None:
+        raise SystemExit(f"Helm not found ({name}). {INSTALL_HINT}")
+    return os.path.abspath(path)
 
 
 def helm(args: list[str], **run_kwargs) -> subprocess.CompletedProcess[str]:
@@ -43,8 +51,13 @@ def helm(args: list[str], **run_kwargs) -> subprocess.CompletedProcess[str]:
     Binary: $HELM, else `helm` on PATH. Raises SystemExit when the binary is
     missing, its version cannot be read, or its major is not ARGO_HELM_MAJOR.
     The version is read once per process. run_kwargs go to subprocess.run.
+
+    The binary is resolved to an absolute path before the check, so env= and
+    cwd= cannot make another one run. executable= could, so it is refused.
     """
-    binary = os.environ.get("HELM") or "helm"
+    if "executable" in run_kwargs:
+        raise SystemExit("helm() picks the binary itself; do not pass executable=.")
+    binary = _resolve(os.environ.get("HELM") or "helm")
     version = _version(binary)
     if int(version.split(".")[0]) != ARGO_HELM_MAJOR:
         raise SystemExit(
