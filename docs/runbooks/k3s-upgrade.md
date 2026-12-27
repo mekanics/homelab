@@ -29,7 +29,8 @@ Check these settings in `.env`, which `make` loads:
 - Move k3s one minor at a time.
 - Keep k3s below 1.36 until ingress-nginx is replaced. Its last release supports Kubernetes up to 1.35.
 - k3s 1.37 additionally needs a Cilium release that supports it. It also moves etcd from 3.6 to 3.7.
-- Upgrade Cilium before the k3s **minor** hop. Cilium 1.19 supports Kubernetes 1.32–1.35. Keep Cilium below 1.20 until the k3s 1.36 hop.
+- Keep Cilium on 1.18.x until every node's kernel provides BTF (`ls /sys/kernel/btf/vmlinux`). From 1.19 on the agent needs it to load its datapath. The Raspberry Pi kernel `6.12.75+rpt` on the nodes has none: the upgrade to 1.19.12 on 2026-12-27 left all three agents unable to initialise the datapath and was rolled back.
+- Cilium 1.18 lists Kubernetes up to 1.33, and 1.19 lists 1.32–1.35. Whether to take k3s 1.35 on Cilium 1.18 is an open decision. Do not start the 1.35 hop until it is made.
 - Move Cilium one minor at a time too.
 - Never combine a k3s hop with a Longhorn or Cilium upgrade.
 - Leave at least 48 hours between hops.
@@ -39,7 +40,7 @@ The version bump itself is a Renovate pull request. It changes `src/inventory.ym
 For this upgrade, merge and apply **one bump at a time**, in this order:
 
 1. [Rehearse the k3s procedure](#before-each-k3s-hop) on the current minor: `v1.34.1+k3s1` → `v1.34.13+k3s1` on all three nodes.
-2. [Upgrade Cilium](#the-cilium-hop) from `1.18.3` to `1.19.12`. Leave `upgradeCompatibility` at `1.18`.
+2. ~~[Upgrade Cilium](#the-cilium-hop) from `1.18.3` to `1.19.12`.~~ Blocked: the nodes' kernels have no BTF. See [Rules](#rules).
 3. [Repeat the k3s procedure](#before-each-k3s-hop) for `v1.35.12+k3s1`.
 
 ## Prerequisites
@@ -319,6 +320,14 @@ Finish each step on every node it names before you start the next one.
 
 `make cilium-upgrade` runs the whole `k3s_cilium` role, not only the Helm upgrade. Before you start:
 
+- [ ] For Cilium 1.19 or newer: every node's kernel provides BTF. Run this on each node. It must print the path:
+
+  ```sh
+  ls /sys/kernel/btf/vmlinux
+  ```
+
+  The pre-flight check below does not test this. It validates images and network policies, not whether the datapath loads.
+
 - [ ] The checkout has `src/kubeconfig.yaml`. The last task of the role reads and rewrites this file. Git ignores it, so use the main checkout, not a fresh worktree. Exporting `KUBECONFIG` does not replace it. Without the file, the Helm upgrade can succeed and the play then fails.
 
   ```sh
@@ -376,8 +385,24 @@ The steps:
    curl -sS -o /dev/null -w '%{http_code}\n' https://<ingress host>
    ```
 
+7. Check that each agent loaded its datapath. `status --brief` prints `OK` even when it did not, and the API VIP and the ingress keep answering on the programs the previous version left in the kernel. Run both commands **once per agent pod**. The first must print `0`. The second must list no endpoint outside `ready` a few minutes after the rollout:
+
+   ```sh
+   kubectl -n kube-system logs <agent-pod> -c cilium-agent | grep -c 'Failed to initialize datapath'
+   kubectl -n kube-system exec <agent-pod> -c cilium-agent -- cilium-dbg endpoint list
+   ```
+
+   If the count is not `0`, roll back at once. New and restarted pods get no working network in that state.
+
 ### Roll back Cilium
 
+Find the last revision that worked, then roll back to it by number:
+
 ```sh
-helm -n kube-system rollback cilium
+helm -n kube-system history cilium
+helm -n kube-system rollback cilium <revision>
 ```
+
+The Helm client talks to the API VIP, which moves when the agent holding it restarts. If the command ends with `connection reset by peer`, the rollback was applied but the release stays in `pending-rollback`. Run the same `helm rollback cilium <revision>` again once the agents are back; it changes nothing on the cluster and sets the release to `deployed`. Always give the revision: without it, Helm rolls back to the release before the current one, which is then the failed upgrade.
+
+Then revert the version bump on `main`, so that `make cilium-upgrade` does not install the failed version again.
