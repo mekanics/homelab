@@ -48,12 +48,12 @@
 			"allowedVersions": "<1.36.0"
 		},
 		{
-			"description": "Cilium is installed as Helm chart x.y.z and released on GitHub as vx.y.z. One minor at a time. Held below 1.20 until the k3s 1.36 hop",
+			"description": "Cilium is installed as Helm chart x.y.z and released on GitHub as vx.y.z. One minor at a time. Held below 1.19: from 1.19 on the agent needs kernel BTF to load its datapath, and the Raspberry Pi kernels on the nodes ship without it",
 			"matchPackageNames": ["cilium/cilium"],
 			"extractVersion": "^v(?<version>.+)$",
 			"separateMultipleMinor": true,
 			"separateMinorPatch": true,
-			"allowedVersions": "<1.20.0"
+			"allowedVersions": "<1.19.0"
 		},
 		{
 			"description": "Installed by Ansible, so the version is not in a Chart.yaml that names its repository",
