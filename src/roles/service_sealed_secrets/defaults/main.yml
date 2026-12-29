@@ -1,7 +1,7 @@
 ---
 service_sealed_secrets_repo_url: https://bitnami.github.io/sealed-secrets
 # renovate datasource=helm depName=sealed-secrets
-service_sealed_secrets_chart_version: '2.17.9'
+service_sealed_secrets_chart_version: '2.19.3'
 service_sealed_secrets_namespace: kube-system
 
 # Backup of the sealing keys, the only way to decrypt the SealedSecrets in git
