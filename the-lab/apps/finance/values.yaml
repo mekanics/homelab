@@ -65,6 +65,8 @@ fava:
   #               operator: In
   #               values: ['mid']
 
+  # Fava stops answering for a while now and then. Give it about two and a half
+  # minutes to recover before a restart; a short stall must not kill it.
   probes:
     liveness:
       enabled: true
@@ -73,6 +75,15 @@ fava:
           path: /beancount/help
           port: http
         initialDelaySeconds: 10
+        periodSeconds: 30
+        timeoutSeconds: 10
+        failureThreshold: 5
+    readiness:
+      enabled: true
+      spec:
+        httpGet:
+          path: /
+          port: http
         periodSeconds: 10
         timeoutSeconds: 5
-        failureThreshold: 5
+        failureThreshold: 3
