@@ -1,7 +1,7 @@
 openclaw:
   image:
     repository: ghcr.io/mekanics/openclaw-image
-    tag: '2026.12.20-slim@sha256:6f66c89b5606814d3966da22046b7bbb1b36ee371d72ca346a7111512b6872ca'
+    tag: '2026.12.27-slim@sha256:4ace61a9ae19cce0afbbf6ff14ff5edb8e99c4defd25cca0bfb5f594e6222b16'
 
   # Park the gateway (sleep infinity) so `openclaw doctor --fix` and
   # `openclaw backup create` can take the state ownership lock. Home PVC is
